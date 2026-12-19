@@ -279,19 +279,25 @@ def _renumber_parts(state: State, task: Task) -> list[tuple[Task, dict]]:
     return renamed
 
 
+def _changes_since(state: State, before: dict[int, dict], first: list[int]) -> list[dict]:
+    """One {"id","before","after"} record per plan task that differs from `before`.
+    Tasks listed in `first` (the action's targets) come first, in that order."""
+    changed = [t for t in plan_tasks(state) if before.get(t.id) != _snapshot(t)]
+    rank = {i: k for k, i in enumerate(first)}
+    changed.sort(key=lambda t: (rank.get(t.id, len(rank)), t.due, t.id))
+    return [{"id": t.id, "before": before.get(t.id), "after": _snapshot(t)} for t in changed]
+
+
 def _carry_over(state, task, today, deadline, daily) -> list[dict]:
     due = date.fromisoformat(task.due)
     start = today if due < today else due + timedelta(days=1)
     load = _load_by_day(plan_tasks(state), skip={task.id})
     for d in _study_days(start, deadline):
         if load.get(d.isoformat(), 0.0) + _hours(task) <= daily + EPS:
-            before = _snapshot(task)
+            before = {t.id: _snapshot(t) for t in plan_tasks(state)}
             task.due = d.isoformat()
-            renamed = _renumber_parts(state, task)
-            changes = [{"id": task.id, "before": before, "after": _snapshot(task)}]
-            changes += [{"id": t.id, "before": b, "after": _snapshot(t)}
-                        for t, b in renamed if t is not task]
-            return changes
+            _renumber_parts(state, task)
+            return _changes_since(state, before, [task.id])
     raise _NoRoom(f"'{task.title}'({_hours(task):g}시간)을 옮길 만큼 비어 있는 날이 없습니다.")
 
 
@@ -329,16 +335,17 @@ def _split(state, task, today, deadline, daily) -> list[dict]:
 
 def _reprioritize(state, tasks, today) -> list[dict]:
     """Earlier-listed targets get the earlier dates among the targets' own dates.
-    Past dates count as the latest (they mean "not scheduled in time")."""
+    Past dates count as the latest (they mean "not scheduled in time").
+    Pieces of a split topic are renumbered afterwards so they stay in date order."""
     dates = sorted((t.due for t in tasks),
                    key=lambda d: (date.fromisoformat(d) < today, d))
-    changes = []
+    before = {t.id: _snapshot(t) for t in plan_tasks(state)}
     for t, d in zip(tasks, dates):
-        if t.due != d:
-            before = _snapshot(t)
-            t.due = d
-            changes.append({"id": t.id, "before": before, "after": _snapshot(t)})
-    if not changes:
+        t.due = d
+    for t in tasks:
+        _renumber_parts(state, t)
+    changes = _changes_since(state, before, [t.id for t in tasks])
+    if not any(before[t.id]["due"] != t.due for t in tasks):
         raise _NoRoom("대상 항목이 이미 그 순서라 바꿀 것이 없습니다.")
     return changes
 
