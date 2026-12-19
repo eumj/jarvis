@@ -25,8 +25,11 @@ class Task:
     title: str
     due: str                # ISO date
     difficulty: int = 1
-    kind: str = "normal"    # "normal" | "boss"
+    kind: str = "normal"    # "normal" | "boss" | "review"
     done: bool = False
+    hours: float | None = None      # planned study hours (Project 2)
+    evidence: str = ""              # sentence from the scope document
+    completed_on: str | None = None  # ISO date set by complete_task
 
 
 @dataclass
@@ -40,6 +43,9 @@ class State:
     inventory: list[dict] = field(default_factory=list)   # asdict(Item)
     equipped: dict = field(default_factory=dict)          # slot -> item name
     next_id: int = 1
+    # Project 2: {"deadline": ISO date, "daily_hours": number, "goal_id": int?}
+    study: dict = field(default_factory=dict)
+    decisions: list[dict] = field(default_factory=list)   # agent decision log
 
     def new_id(self) -> int:
         n = self.next_id
@@ -127,6 +133,7 @@ def complete_task(state: State, task_id: int, today: date) -> dict:
     gained = task_xp(task.difficulty, state.streak, boss=task.kind == "boss")
 
     task.done = True
+    task.completed_on = today.isoformat()
     state.last_done = today.isoformat()
     bonus = BOSS_BONUS_POINTS if task.kind == "boss" else 0
     state.xp += gained
