@@ -119,6 +119,13 @@ def equip_item(state: State, name: str) -> dict:
     return item
 
 
+def unequip_item(state: State, slot: str) -> str:
+    """Take off whatever is worn in `slot`. Returns the item name."""
+    if slot not in state.equipped:
+        raise KeyError(f"{slot}에 입은 아이템이 없습니다.")
+    return state.equipped.pop(slot)
+
+
 def complete_task(state: State, task_id: int, today: date) -> dict:
     """Mark a task done and apply rewards. Returns a summary dict."""
     task = next((t for t in state.tasks if t.id == task_id), None)

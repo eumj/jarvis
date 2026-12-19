@@ -10,6 +10,7 @@ file until the user confirms them; only then is the schedule saved as Tasks.
 """
 import json
 import os
+import random
 import secrets
 from dataclasses import asdict
 from datetime import date
@@ -18,10 +19,11 @@ from pathlib import Path
 from flask import Flask, flash, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
 
-from jarvis import models
+from jarvis import models, sprites
 from jarvis.agent import ACTION_LABELS, plan_tasks, run_agent
 from jarvis.planner import PlannerError, openrouter_complete
-from jarvis.rewards import level_for_xp
+from jarvis.rewards import (BOX_COST, GRADE_WEIGHTS, GRADES, ITEM_POOL, SLOTS,
+                            InsufficientPoints, level_for_xp)
 from jarvis.scheduler import Infeasible, build_schedule, study_days, validate_inputs
 from jarvis.scope import Topic, extract_topics
 
@@ -48,8 +50,10 @@ def _parse_hours(text: str, what: str) -> float:
     return value
 
 
-def create_app(data_path: Path | None = None, complete=None, today_fn=date.today) -> Flask:
+def create_app(data_path: Path | None = None, complete=None, today_fn=date.today,
+               rng: random.Random | None = None) -> Flask:
     app = Flask(__name__)
+    rng = rng or random.Random()
     app.secret_key = os.environ.get("JARVIS_SECRET_KEY") or secrets.token_hex(16)
     data_path = Path(data_path or models.data_path())
     draft_path = data_path.with_name(data_path.stem + ".draft.json")
@@ -252,6 +256,72 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         titles = {t.id: t.title for t in state.tasks}
         return render_template("log.html", decisions=list(reversed(state.decisions)),
                                titles=titles)
+
+    # --- 7. closet: loot box and dress-up (never touches the plan or XP) ---
+    @app.get("/closet")
+    def closet():
+        state = load_state()
+        slot = request.args.get("slot")
+        slot = slot if slot in SLOTS else None
+        worn = set(state.equipped.values())
+        items = [{**it, "count": n, "worn": it["name"] in worn,
+                  "icon": sprites.icon_svg(it["name"])}
+                 for it, n in models.inventory_summary(state)
+                 if slot is None or it["slot"] == slot]
+        equipped = [{"slot": s, "name": state.equipped.get(s),
+                     "grade": sprites.ITEM_INFO.get(state.equipped.get(s), ("", ""))[0],
+                     "icon": sprites.icon_svg(state.equipped[s], 40) if s in state.equipped else ""}
+                    for s in SLOTS]
+        got = request.args.get("got")
+        got = got if got in sprites.ITEM_INFO else None
+        total_weight = sum(GRADE_WEIGHTS)
+        return render_template(
+            "closet.html", state=state, level=level_for_xp(state.xp), slot=slot,
+            slots=SLOTS, items=items, equipped=equipped,
+            kinds=len({i["name"] for i in state.inventory}),
+            pool_size=sum(len(v) for v in ITEM_POOL.values()),
+            character=sprites.character_svg(state.equipped),
+            box=sprites.box_svg(opened=got is not None), got=got,
+            got_info=sprites.ITEM_INFO.get(got), box_cost=BOX_COST,
+            odds=[(g, round(w * 100 / total_weight)) for g, w in zip(GRADES, GRADE_WEIGHTS)])
+
+    @app.post("/closet/open")
+    def closet_open():
+        state = load_state()
+        try:
+            item = models.buy_box(state, rng)
+        except InsufficientPoints:
+            flash(f"포인트가 부족합니다. 상자는 {BOX_COST}포인트, 지금 {state.points}포인트입니다. "
+                  "일정 항목을 완료하면 포인트가 쌓입니다.", "error")
+            return redirect(url_for("closet"))
+        save_state(state)
+        flash(f"상자에서 [{item.grade}] {item.name} ({item.slot})을(를) 얻었습니다!", "ok")
+        return redirect(url_for("closet", got=item.name))
+
+    @app.post("/closet/equip")
+    def closet_equip():
+        state = load_state()
+        name = request.form.get("name", "")
+        try:
+            item = models.equip_item(state, name)
+        except KeyError as e:
+            flash(e.args[0], "error")
+            return redirect(url_for("closet"))
+        save_state(state)
+        flash(f"{item['name']}을(를) 입었습니다.", "ok")
+        return redirect(url_for("closet", slot=request.form.get("back_slot") or None))
+
+    @app.post("/closet/unequip")
+    def closet_unequip():
+        state = load_state()
+        try:
+            name = models.unequip_item(state, request.form.get("slot", ""))
+        except KeyError as e:
+            flash(e.args[0], "error")
+            return redirect(url_for("closet"))
+        save_state(state)
+        flash(f"{name}을(를) 벗었습니다.", "ok")
+        return redirect(url_for("closet"))
 
     @app.errorhandler(Exception)
     def on_error(e):

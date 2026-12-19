@@ -65,6 +65,7 @@
     <a href="{{ url_for('topics') }}" class="{{ 'on' if request.endpoint in ('topics', 'confirm') }}">2 주제 확인</a>
     <a href="{{ url_for('plan') }}" class="{{ 'on' if request.endpoint == 'plan' }}">3 일정</a>
     <a href="{{ url_for('log') }}" class="{{ 'on' if request.endpoint == 'log' }}">결정 기록</a>
+    <a href="{{ url_for('closet') }}" class="{{ 'on' if request.endpoint == 'closet' }}">꾸미기</a>
   </nav>
 </div></header>
 <main><div class="wrap">

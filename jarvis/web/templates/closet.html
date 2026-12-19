@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}꾸미기{% endblock %}
+{% block content %}
+<style>
+  .closet { display:grid; grid-template-columns: 340px 1fr; gap:20px; align-items:start; }
+  @media (max-width: 760px) { .closet { grid-template-columns: 1fr; } }
+  .stage { position:relative; height:350px; border-radius:6px; overflow:hidden;
+           background: linear-gradient(#dfe8ff 0 82%, #9fd3ad 82% 84%, #cfe8d5 84%); }
+  .stage svg { position:absolute; left:50%; bottom:6px; transform:translateX(-50%); }
+  .cloud { position:absolute; height:8px; background:#fff; }
+  .worn { display:flex; align-items:center; gap:10px; background:var(--bg); border-radius:6px;
+          padding:6px 8px; margin-top:8px; }
+  .worn .slot { font-size:11px; color:var(--muted); display:block; }
+  .worn .name { flex:1; font-size:14px; font-weight:600; }
+  .worn .empty { flex:1; font-size:13px; color:var(--muted); }
+  .worn .icon { width:40px; height:40px; flex:none; }
+  .grade { font-size:11px; font-weight:700; }
+  .g-일반 { color:#5f6b7d; } .g-희귀 { color:#3a7bd5; } .g-에픽 { color:#8e44ec; } .g-레전더리 { color:#b07800; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+  .two div { border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:12px; color:var(--muted); }
+  .two b { display:block; font-size:18px; color:var(--ink); }
+  .box { display:flex; gap:18px; align-items:center; }
+  .box .art { background:#fff4d6; border-radius:8px; padding:12px 14px; flex:none; }
+  .odds { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0 12px; }
+  .odds span { font-size:12px; padding:2px 8px; border-radius:999px; }
+  .o-일반 { background:#f1f3f5; } .o-희귀 { background:#e7f0fd; } .o-에픽 { background:#f3eafd; } .o-레전더리 { background:#fff4d6; }
+  .tabs { display:flex; gap:6px; margin:4px 0 14px; }
+  .tabs a { font-size:13px; padding:4px 12px; border-radius:999px; background:#eef1f6; color:var(--muted); text-decoration:none; }
+  .tabs a.on { background:var(--ink); color:#fff; font-weight:600; }
+  .items { display:grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap:14px 10px; }
+  .item { position:relative; background:#fff; border:2px solid; padding:8px; text-align:center;
+          box-shadow:4px 4px 0 rgba(29,35,48,.16); }
+  .item.worn-card { border-width:4px; padding:6px; }
+  .item .pic { display:flex; justify-content:center; padding:6px 0; }
+  .item .nm { font-size:13px; font-weight:700; line-height:1.3; margin-top:4px; }
+  .item form { margin-top:6px; }
+  .item .tag { position:absolute; top:2px; right:2px; background:var(--accent); color:#fff; font-size:10px;
+               font-weight:700; padding:1px 6px; }
+  .item .cnt { position:absolute; top:4px; left:6px; font-size:11px; color:var(--muted); }
+  .b-일반 { border-color:#8a94a6; } .b-희귀 { border-color:#3a7bd5; } .b-에픽 { border-color:#8e44ec; } .b-레전더리 { border-color:#e09a00; }
+  .p-일반 { background:#f1f3f5; } .p-희귀 { background:#e7f0fd; } .p-에픽 { background:#f3eafd; } .p-레전더리 { background:#fff4d6; }
+  .item.fresh { outline:3px dashed #e09a00; outline-offset:3px; }
+</style>
+
+<h1>캐릭터 꾸미기</h1>
+<p class="sub">공부 항목을 완료해 모은 포인트로 상자를 열고, 얻은 아이템을 캐릭터에 입혀 보세요.</p>
+
+<div class="closet">
+  <section class="card">
+    <h2 style="margin-top:0">내 캐릭터</h2>
+    <div class="stage">
+      <span class="cloud" style="left:30px;top:50px;width:48px"></span>
+      <span class="cloud" style="left:230px;top:80px;width:48px"></span>
+      {{ character|safe }}
+    </div>
+    <h2 style="font-size:14px;margin:16px 0 0">착용 중</h2>
+    {% for e in equipped %}
+    <div class="worn">
+      {% if e.name %}
+        <span class="icon">{{ e.icon|safe }}</span>
+        <span class="name"><span class="slot">{{ e.slot }}</span>{{ e.name }}
+          <span class="grade g-{{ e.grade }}">{{ e.grade }}</span></span>
+        <form method="post" action="{{ url_for('closet_unequip') }}">
+          <input type="hidden" name="slot" value="{{ e.slot }}">
+          <button class="ghost small">벗기</button>
+        </form>
+      {% else %}
+        <span class="icon"></span>
+        <span class="empty"><span class="slot">{{ e.slot }}</span>비어 있음</span>
+      {% endif %}
+    </div>
+    {% endfor %}
+    <div class="two">
+      <div><b>Lv {{ level }}</b>{{ state.xp }} XP</div>
+      <div><b>{{ state.points }}</b>포인트</div>
+    </div>
+  </section>
+
+  <div>
+    <section class="card">
+      <div class="box">
+        <div class="art">{{ box|safe }}</div>
+        <div>
+          <h2 style="margin:0">뽑기 상자</h2>
+          <p class="sub" style="margin:4px 0 0">포인트 {{ box_cost }}으로 아이템 1개를 뽑습니다. 등급은 아래 확률로 정해집니다.</p>
+          <div class="odds">
+            {% for g, p in odds %}<span class="o-{{ g }} g-{{ g }}"><b>{{ g }}</b> {{ p }}%</span>{% endfor %}
+          </div>
+          <form method="post" action="{{ url_for('closet_open') }}" style="display:flex;gap:12px;align-items:center">
+            <button {% if state.points < box_cost %}disabled style="opacity:.5;cursor:not-allowed"{% endif %}>상자 열기 · {{ box_cost }}P</button>
+            <span class="muted" style="font-size:13px">보유 {{ state.points }}P · {{ state.points // box_cost }}번 열 수 있음</span>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 style="margin:0">보관함 <span class="muted" style="font-size:13px;font-weight:400">{{ kinds }} / {{ pool_size }}종</span></h2>
+      <div class="tabs">
+        <a href="{{ url_for('closet') }}" class="{{ 'on' if not slot }}">전체</a>
+        {% for s in slots %}<a href="{{ url_for('closet', slot=s) }}" class="{{ 'on' if slot == s }}">{{ s }}</a>{% endfor %}
+      </div>
+      {% if not items %}
+        <p class="muted" style="font-size:14px">{% if slot %}{{ slot }} 아이템이 없습니다.{% else %}아직 아이템이 없습니다. 상자를 열어 보세요.{% endif %}</p>
+      {% endif %}
+      <div class="items">
+        {% for it in items %}
+        <div class="item b-{{ it.grade }} {{ 'worn-card' if it.worn }} {{ 'fresh' if it.name == got }}">
+          {% if it.worn %}<span class="tag">착용중</span>{% endif %}
+          {% if it.count > 1 %}<span class="cnt">×{{ it.count }}</span>{% endif %}
+          <div class="pic p-{{ it.grade }}">{{ it.icon|safe }}</div>
+          <div class="nm">{{ it.name }}</div>
+          <div class="grade g-{{ it.grade }}">{{ it.grade }} · {{ it.slot }}</div>
+          {% if not it.worn %}
+          <form method="post" action="{{ url_for('closet_equip') }}">
+            <input type="hidden" name="name" value="{{ it.name }}">
+            <input type="hidden" name="back_slot" value="{{ slot or '' }}">
+            <button class="ghost small">입기</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}
