@@ -21,20 +21,22 @@
     (대상 {{ d.proposed.targets | join(', ') or '없음' }}) → 제약 위반으로 되돌림</p>{% endif %}
   <p class="muted" style="font-size:13px; margin:8px 0">
     관찰: 기준일 {{ o.get('today', '-') }} · 밀린 항목
-    {% if o.overdue %}{% for i in o.overdue %}{{ titles.get(i, i ~ '번') }}{{ ', ' if not loop.last }}{% endfor %}{% else %}없음{% endif %}
+    {% if o.get('overdue_titles') %}{{ o.overdue_titles | join(', ') }}
+    {% elif o.overdue %}{% for i in o.overdue %}{{ titles.get(i, i ~ '번') }}{{ ', ' if not loop.last }}{% endfor %}{% else %}없음{% endif %}
     · 남은 일수 {{ o.remaining_days }}일 · 남은 시간 {{ '%g' % o.remaining_hours }}시간
     · 완료율 {{ '%d' % ((o.completion_rate or 0) * 100) }}%
     · 여유 {{ '%g' % o.capacity_left }}시간{% if o.get('shortfall') %} · 부족 {{ '%g' % o.shortfall }}시간{% endif %}
   </p>
   {% if d.targets %}<p class="muted" style="font-size:13px; margin:8px 0">대상:
-    {% for i in d.targets %}{{ titles.get(i, i ~ '번') }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+    {% if d.get('target_titles') %}{{ d.target_titles | join(', ') }}
+    {% else %}{% for i in d.targets %}{{ titles.get(i, i ~ '번') }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}</p>{% endif %}
   {% if d.changes %}
   <table class="change">
     <tr><th>항목</th><th>이전</th><th>이후</th></tr>
     {% for c in d.changes %}
     <tr>
       <td>{{ (c.after or {}).get('title') or titles.get(c.id, c.id) }}</td>
-      <td>{% if c.before %}{{ c.before.due }} · {{ '%g' % (c.before.hours or 0) }}시간{% else %}<span class="muted">(새 항목)</span>{% endif %}</td>
+      <td>{% if c.before %}{% if c.before.title != c.after.title %}{{ c.before.title }} · {% endif %}{{ c.before.due }} · {{ '%g' % (c.before.hours or 0) }}시간{% else %}<span class="muted">(새 항목)</span>{% endif %}</td>
       <td>{{ c.after.due }} · {{ '%g' % (c.after.hours or 0) }}시간</td>
     </tr>
     {% endfor %}

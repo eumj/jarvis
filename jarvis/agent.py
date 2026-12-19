@@ -113,6 +113,8 @@ def observe(state: State, today: date) -> dict:
     return {
         "today": today.isoformat(),
         "overdue": overdue,
+        "overdue_titles": [t.title for t in sorted(open_tasks, key=lambda t: (t.due, t.id))
+                           if t.id in overdue],          # titles as they were when observed
         "overdue_hours": round(sum(_hours(t) for t in open_tasks if t.id in overdue), 2),
         "remaining_days": (deadline - today).days,
         "remaining_hours": round(remaining_hours, 2),
@@ -246,6 +248,37 @@ def _study_days(today: date, deadline: date) -> list[date]:
     return _days(today, last) if last >= today else []
 
 
+PART_RE = re.compile(r"^(.*) \((\d+)/(\d+)\)$")   # "주제 (2/3)": a piece of a split topic
+
+
+def _renumber_parts(state: State, task: Task) -> list[tuple[Task, dict]]:
+    """Keep the unfinished "(k/n)" pieces of one topic numbered in date order.
+
+    After a piece moves past a later piece, the numbers the unfinished pieces
+    hold are handed out again by date, so (1/n) is always the earliest. Done
+    pieces keep their titles. Returns (task, snapshot before rename) pairs.
+    """
+    m = PART_RE.match(task.title)
+    if not m:
+        return []
+    base, n = m.group(1), m.group(3)
+    pieces = []
+    for t in plan_tasks(state):
+        mt = PART_RE.match(t.title)
+        if (mt and mt.group(1) == base and mt.group(3) == n
+                and t.goal_id == task.goal_id and not t.done):
+            pieces.append((t, int(mt.group(2))))
+    numbers = sorted(k for _, k in pieces)
+    by_date = sorted(pieces, key=lambda p: (p[0].due, p[1]))
+    renamed = []
+    for (t, _), k in zip(by_date, numbers):
+        title = f"{base} ({k}/{n})"
+        if t.title != title:
+            renamed.append((t, _snapshot(t)))
+            t.title = title
+    return renamed
+
+
 def _carry_over(state, task, today, deadline, daily) -> list[dict]:
     due = date.fromisoformat(task.due)
     start = today if due < today else due + timedelta(days=1)
@@ -254,7 +287,11 @@ def _carry_over(state, task, today, deadline, daily) -> list[dict]:
         if load.get(d.isoformat(), 0.0) + _hours(task) <= daily + EPS:
             before = _snapshot(task)
             task.due = d.isoformat()
-            return [{"id": task.id, "before": before, "after": _snapshot(task)}]
+            renamed = _renumber_parts(state, task)
+            changes = [{"id": task.id, "before": before, "after": _snapshot(task)}]
+            changes += [{"id": t.id, "before": b, "after": _snapshot(t)}
+                        for t, b in renamed if t is not task]
+            return changes
     raise _NoRoom(f"'{task.title}'({_hours(task):g}시간)을 옮길 만큼 비어 있는 날이 없습니다.")
 
 
@@ -355,6 +392,7 @@ def run_agent(state: State, today: date, complete=None) -> dict:
     obs = observe(state, today)
     action = decide(obs, state, complete)
     proposed = None
+    titles = {t.id: t.title for t in state.tasks}     # before any rename by the action
     try:
         changes, problems = _apply(state, action, today)
     except (PlannerError, ValueError) as e:
@@ -370,6 +408,7 @@ def run_agent(state: State, today: date, complete=None) -> dict:
         "observation": obs,
         "action": kind,
         "targets": targets,
+        "target_titles": [titles.get(i, f"{i}번") for i in targets],
         "reason": reason,
         "question": question,
         "changes": changes,
