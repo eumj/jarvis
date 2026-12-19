@@ -47,7 +47,7 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 - no_action: 밀린 항목이 없고 계획대로 진행 중이면 아무것도 바꾸지 않는다.
 
 규칙:
-- 완료한 항목은 targets에 넣지 마세요.
+- 완료한 항목과 복습 항목은 targets에 넣지 마세요. 복습일은 마감 전날로 고정입니다.
 - targets는 최대 {max_changes}개의 항목 id입니다. ask와 no_action은 빈 배열이어도 됩니다.
 - 날짜와 시간은 정하지 마세요. 프로그램이 계산합니다.
 - reason에는 관찰한 숫자를 근거로 이유를 한두 문장의 한국어로 쓰세요.
@@ -140,6 +140,8 @@ def _check_targets(kind: str, targets, state: State) -> list[int]:
             raise PlannerError(f"{i}번 항목이 없습니다.")
         if by_id[i].done:
             raise PlannerError(f"{i}번 항목은 이미 완료해서 바꿀 수 없습니다.")
+        if by_id[i].kind == "review" and kind in ("carry_over", "split", "reprioritize"):
+            raise PlannerError(f"{i}번은 복습 항목이라 옮기거나 나눌 수 없습니다 (복습일은 마감 전날 고정).")
     if kind in ("carry_over", "split") and not targets:
         raise PlannerError(f"{kind}에는 대상 항목이 필요합니다.")
     if kind == "reprioritize" and len(targets) < 2:
