@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}결정 기록{% endblock %}
+{% block content %}
+<h1>결정 기록</h1>
+<p class="sub">재조정을 실행할 때마다 에이전트가 본 상황, 고른 행동, 이유, 바뀐 항목의 이전 값이 남습니다. 최근 것이 위에 있습니다.</p>
+
+{% if not decisions %}
+  <div class="card muted">아직 기록이 없습니다. 일정 화면에서 “재조정 실행”을 눌러 보세요.</div>
+{% endif %}
+
+{% for d in decisions %}
+{% set o = d.observation %}
+<div class="card">
+  <div style="display:flex; justify-content:space-between; gap:12px">
+    <strong>{{ labels.get(d.action, d.action) }} <span class="muted">({{ d.action }})</span></strong>
+    <span class="muted">{{ d.time }}</span>
+  </div>
+  <p style="margin:8px 0"><b>이유:</b> {{ d.reason }}</p>
+  {% if d.question %}<p style="margin:8px 0"><b>질문:</b> {{ d.question }}</p>{% endif %}
+  {% if d.proposed %}<p class="muted" style="margin:8px 0">원래 제안: {{ labels.get(d.proposed.action, d.proposed.action) }}
+    (대상 {{ d.proposed.targets | join(', ') or '없음' }}) → 제약 위반으로 되돌림</p>{% endif %}
+  <p class="muted" style="font-size:13px; margin:8px 0">
+    관찰: 기준일 {{ o.get('today', '-') }} · 밀린 항목
+    {% if o.overdue %}{% for i in o.overdue %}{{ titles.get(i, i ~ '번') }}{{ ', ' if not loop.last }}{% endfor %}{% else %}없음{% endif %}
+    · 남은 일수 {{ o.remaining_days }}일 · 남은 시간 {{ '%g' % o.remaining_hours }}시간
+    · 완료율 {{ '%d' % ((o.completion_rate or 0) * 100) }}%
+    · 여유 {{ '%g' % o.capacity_left }}시간{% if o.get('shortfall') %} · 부족 {{ '%g' % o.shortfall }}시간{% endif %}
+  </p>
+  {% if d.targets %}<p class="muted" style="font-size:13px; margin:8px 0">대상:
+    {% for i in d.targets %}{{ titles.get(i, i ~ '번') }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+  {% if d.changes %}
+  <table class="change">
+    <tr><th>항목</th><th>이전</th><th>이후</th></tr>
+    {% for c in d.changes %}
+    <tr>
+      <td>{{ (c.after or {}).get('title') or titles.get(c.id, c.id) }}</td>
+      <td>{% if c.before %}{{ c.before.due }} · {{ '%g' % (c.before.hours or 0) }}시간{% else %}<span class="muted">(새 항목)</span>{% endif %}</td>
+      <td>{{ c.after.due }} · {{ '%g' % (c.after.hours or 0) }}시간</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted" style="font-size:13px; margin:0">바뀐 항목 없음</p>
+  {% endif %}
+</div>
+{% endfor %}
+{% endblock %}

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}오류{% endblock %}
+{% block content %}
+<h1>오류가 발생했습니다</h1>
+<div class="msg error">요청을 처리하지 못했습니다. 저장된 내용은 바뀌지 않았습니다. ({{ message }})</div>
+<a class="btn" href="{{ url_for('plan') }}">일정으로 돌아가기</a>
+<a class="btn ghost" href="{{ url_for('index') }}">처음으로</a>
+{% endblock %}

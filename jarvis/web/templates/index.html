@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}범위 입력{% endblock %}
+{% block content %}
+<h1>공부 범위 입력</h1>
+<p class="sub">시험 범위나 과제 안내문을 붙여넣으면 에이전트가 주제를 뽑고, 확인을 거쳐 마감일까지 일정을 짭니다.</p>
+
+{% if error %}<div class="msg error">{{ error }}</div>{% endif %}
+{% if has_draft %}<div class="msg ok">확인하지 않은 주제 목록이 있습니다. <a href="{{ url_for('topics') }}">주제 확인으로 이동</a></div>{% endif %}
+{% if has_plan %}<p class="muted">이미 만든 일정이 있습니다. 새로 입력해 확정하면 끝내지 않은 항목은 새 일정으로 바뀝니다. <a href="{{ url_for('plan') }}">현재 일정 보기</a></p>{% endif %}
+
+<form class="card" method="post" action="{{ url_for('scope') }}">
+  <label for="text">범위 문서</label>
+  <textarea id="text" name="text" placeholder="예) 1장에서는 파이썬 변수와 자료형을 다룬다.">{{ form.get('text', '') }}</textarea>
+  <div class="row">
+    <div>
+      <label for="deadline">마감일</label>
+      <input id="deadline" type="date" name="deadline" value="{{ form.get('deadline', '') }}">
+    </div>
+    <div>
+      <label for="daily_hours">하루 공부 가능 시간 (시간)</label>
+      <input id="daily_hours" type="number" name="daily_hours" step="0.5" min="0.5" value="{{ form.get('daily_hours', '') }}">
+    </div>
+  </div>
+  <p class="muted" style="font-size:13px">마감 전날은 복습일로 비워 두고, 그 전날까지 주제를 배치합니다.</p>
+  <button type="submit">주제 뽑기</button>
+</form>
+{% endblock %}

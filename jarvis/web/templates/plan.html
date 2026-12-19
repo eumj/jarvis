@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}일정{% endblock %}
+{% block content %}
+<h1>일정</h1>
+{% if not has_plan %}
+  <p class="sub">아직 일정이 없습니다.</p>
+  <a class="btn" href="{{ url_for('index') }}">범위 입력하러 가기</a>
+{% else %}
+  <p class="sub">마감 {{ state.study.deadline }} · 하루 {{ '%g' % daily }}시간 · 오늘 {{ today }}</p>
+
+  <div class="card stats">
+    <div><b>{{ done_count }}/{{ total }}</b>완료</div>
+    <div><b>Lv {{ level }}</b>{{ state.xp }} XP</div>
+    <div><b>{{ state.points }}</b>포인트</div>
+    <div><b>{{ state.streak }}일</b>연속</div>
+  </div>
+
+  {% if last and last.action == 'ask' %}
+    <div class="msg error">에이전트의 질문: {{ last.question }}</div>
+  {% endif %}
+
+  <div class="card">
+    {% for day, items in days.items() %}
+    <div class="day {{ 'today' if day == today }}">
+      <div class="date">{{ day }}{% if day == today %}<small>오늘</small>{% endif %}</div>
+      <ul>
+        {% for t in items %}
+        <li class="{{ 'done' if t.done }}">
+          <span class="t">{{ t.title }}
+            {% if t.kind == 'review' %}<span class="badge review">복습</span>{% endif %}
+            {% if not t.done and t.due < today %}<span class="badge bad">밀림</span>{% endif %}
+          </span>
+          <span class="muted">{{ '%g' % (t.hours or 0) }}시간</span>
+          {% if t.done %}
+            <span class="badge ok">완료 {{ t.completed_on or '' }}</span>
+          {% else %}
+            <form method="post" action="{{ url_for('done', task_id=t.id) }}" style="margin:0">
+              <button class="small ghost" type="submit">완료</button>
+            </form>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endfor %}
+  </div>
+
+  <form method="post" action="{{ url_for('agent_run') }}" style="display:inline">
+    <button type="submit">재조정 실행</button>
+  </form>
+  <a class="btn ghost" href="{{ url_for('log') }}">결정 기록 보기</a>
+{% endif %}
+{% endblock %}

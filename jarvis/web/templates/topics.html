@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}주제 확인{% endblock %}
+{% block content %}
+<h1>주제 확인</h1>
+<p class="sub">마감 {{ draft.deadline }} · 하루 {{ '%g' % draft.daily_hours }}시간 · 공부일 {{ study_day_count }}일
+  (공부 가능 {{ '%g' % capacity }}시간, 지금 입력된 합계 {{ '%g' % known_hours }}시간).
+  제목과 시간을 고치거나 삭제한 뒤 확정하세요. 확정해야 일정이 만들어집니다.</p>
+
+{% for e in errors %}<div class="msg error">{{ e }}</div>{% endfor %}
+
+<form class="card" method="post" action="{{ url_for('confirm') }}">
+  <table>
+    <tr><th>#</th><th>주제와 근거 문장</th><th>시간</th><th>난이도</th><th>삭제</th></tr>
+    {% for r in rows %}
+    {% set i = loop.index0 %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td>
+        <input type="text" name="title_{{ i }}" value="{{ r.title }}" style="width:100%">
+        <div class="evidence">근거: “{{ r.evidence }}”</div>
+        {% if r.needs_check %}<span class="badge warn">확인 필요</span>
+          <span class="muted" style="font-size:13px">문서에서 분량을 알 수 없어요. 시간을 입력해 주세요.</span>{% endif %}
+      </td>
+      <td><input type="number" name="hours_{{ i }}" value="{{ r.hours }}" step="0.5" min="0.5" style="width:80px"> 시간</td>
+      <td>{{ r.difficulty }}</td>
+      <td><input type="checkbox" name="delete_{{ i }}" {{ 'checked' if r.deleted }} aria-label="{{ r.title }} 삭제"></td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p style="margin-top:16px"><button type="submit">확정하고 일정 만들기</button>
+    <a class="btn ghost" href="{{ url_for('index') }}">범위 다시 입력</a></p>
+</form>
+{% endblock %}
