@@ -1,0 +1,380 @@
+"""Re-planning agent: observe progress, let the LLM pick one action, apply it in code.
+
+The LLM only chooses an action kind, its target task ids and a reason. Code
+decides the new dates and hours, refuses actions on finished tasks or on more
+than MAX_CHANGES tasks, and rolls a change back if the schedule would break
+REQUIREMENTS 7-9. Rewards (XP, points, items) are never touched here.
+"""
+import copy
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+
+from jarvis import models
+from jarvis.models import State, Task
+from jarvis.planner import PlannerError, openrouter_complete
+
+ACTIONS = ("carry_over", "split", "reprioritize", "ask", "no_action")
+MAX_CHANGES = 3
+EPS = 1e-9
+MIN_PART = 0.25          # smallest piece split puts on a day (hours)
+
+ACTION_LABELS = {"carry_over": "이월", "split": "쪼개기", "reprioritize": "우선순위 변경",
+                 "ask": "질문", "no_action": "무행동"}
+
+PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니다. 아래 상황을 보고 행동 하나를 고르세요.
+
+오늘: {today}
+마감일: {deadline} (마감일 당일에는 공부 항목을 둘 수 없고, 전날은 복습일입니다)
+하루 공부 가능 시간: {daily}시간
+
+관찰:
+{observation}
+
+항목 목록 (id, 제목, 날짜, 시간, 난이도, 종류, 상태):
+{tasks}
+
+오늘부터 마감 전날까지 날짜별 배정 시간 / 남는 시간:
+{days}
+
+고를 수 있는 행동:
+- carry_over: 밀린 항목을 남는 시간이 충분한 날로 통째로 옮긴다. 그 항목 시간 이상 비어 있는 날이 있을 때 쓴다.
+- split: 하루에 통째로 들어가지 않는 항목을 여러 날의 남는 시간에 나눠 넣는다.
+- reprioritize: targets에 쓴 순서대로 앞의 항목일수록 이른 날짜를 갖도록 대상 항목끼리 날짜를 바꾼다. 시간이 모자랄 때 중요한 항목을 앞으로 당기고 덜 중요한 항목을 뒤로 미룬다.
+- ask: 남은 시간으로 모두 끝낼 수 없어 범위 축소나 마감 연장처럼 사용자의 결정이 필요할 때 질문한다. question에 질문을 쓴다.
+- no_action: 밀린 항목이 없고 계획대로 진행 중이면 아무것도 바꾸지 않는다.
+
+규칙:
+- 완료한 항목은 targets에 넣지 마세요.
+- targets는 최대 {max_changes}개의 항목 id입니다. ask와 no_action은 빈 배열이어도 됩니다.
+- 날짜와 시간은 정하지 마세요. 프로그램이 계산합니다.
+- reason에는 관찰한 숫자를 근거로 이유를 한두 문장의 한국어로 쓰세요.
+- JSON 객체 하나만 출력하세요. 설명이나 코드블록은 쓰지 마세요.
+형식: {{"action": "...", "targets": [id, ...], "reason": "...", "question": "ask일 때만"}}"""
+
+
+@dataclass
+class Action:
+    kind: str
+    targets: list[int]       # Task ids
+    reason: str
+    question: str = ""       # only for "ask"
+
+
+# --- helpers -----------------------------------------------------------------
+
+def plan_tasks(state: State) -> list[Task]:
+    """Tasks of the current study plan (all tasks if no plan goal is recorded)."""
+    gid = state.study.get("goal_id") if state.study else None
+    return [t for t in state.tasks if gid is None or t.goal_id == gid]
+
+
+def _study(state: State) -> tuple[date, float]:
+    if not state.study or not state.study.get("deadline"):
+        raise ValueError("공부 일정이 없습니다. 먼저 범위를 입력해 일정을 만드세요.")
+    return (date.fromisoformat(state.study["deadline"]),
+            float(state.study["daily_hours"]))
+
+
+def _hours(t: Task) -> float:
+    return float(t.hours or 0)
+
+
+def _load_by_day(tasks: list[Task], skip: set[int] = frozenset()) -> dict[str, float]:
+    load: dict[str, float] = defaultdict(float)
+    for t in tasks:
+        if t.id not in skip:
+            load[t.due] += _hours(t)
+    return load
+
+
+def _snapshot(t: Task) -> dict:
+    return {"title": t.title, "due": t.due, "hours": t.hours}
+
+
+def _days(start: date, end: date) -> list[date]:
+    """start .. end inclusive."""
+    return [start + timedelta(days=i) for i in range((end - start).days + 1)]
+
+
+# --- observe -----------------------------------------------------------------
+
+def observe(state: State, today: date) -> dict:
+    """Progress summary the agent decides on. Changes nothing."""
+    deadline, daily = _study(state)
+    tasks = plan_tasks(state)
+    open_tasks = [t for t in tasks if not t.done]
+    overdue = [t.id for t in sorted(open_tasks, key=lambda t: (t.due, t.id))
+               if date.fromisoformat(t.due) < today]
+    remaining_hours = sum(_hours(t) for t in open_tasks)
+    available = max(0, (deadline - today).days) * daily     # today .. deadline-1
+    return {
+        "today": today.isoformat(),
+        "overdue": overdue,
+        "overdue_hours": round(sum(_hours(t) for t in open_tasks if t.id in overdue), 2),
+        "remaining_days": (deadline - today).days,
+        "remaining_hours": round(remaining_hours, 2),
+        "completion_rate": round(sum(t.done for t in tasks) / len(tasks), 4) if tasks else 0.0,
+        "capacity_left": round(max(0.0, available - remaining_hours), 2),
+        "shortfall": round(max(0.0, remaining_hours - available), 2),
+    }
+
+
+# --- parse / decide ----------------------------------------------------------
+
+def _check_targets(kind: str, targets, state: State) -> list[int]:
+    if not isinstance(targets, list) or not all(
+            isinstance(i, int) and not isinstance(i, bool) for i in targets):
+        raise PlannerError("targets는 항목 id(정수)의 배열이어야 합니다.")
+    if len(targets) > MAX_CHANGES:
+        raise PlannerError(f"한 번에 바꿀 수 있는 항목은 {MAX_CHANGES}개까지입니다.")
+    if len(set(targets)) != len(targets):
+        raise PlannerError("targets에 같은 id가 두 번 있습니다.")
+    by_id = {t.id: t for t in plan_tasks(state)}
+    for i in targets:
+        if i not in by_id:
+            raise PlannerError(f"{i}번 항목이 없습니다.")
+        if by_id[i].done:
+            raise PlannerError(f"{i}번 항목은 이미 완료해서 바꿀 수 없습니다.")
+    if kind in ("carry_over", "split") and not targets:
+        raise PlannerError(f"{kind}에는 대상 항목이 필요합니다.")
+    if kind == "reprioritize" and len(targets) < 2:
+        raise PlannerError("reprioritize에는 대상 항목이 2개 이상 필요합니다.")
+    return list(targets)
+
+
+def parse_action(raw: str, state: State) -> Action:
+    """Validate the LLM's action reply. Raises PlannerError on any problem."""
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip())
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            raise PlannerError("응답에서 JSON 객체를 찾지 못했습니다.")
+        try:
+            data = json.loads(text[start:end + 1])
+        except json.JSONDecodeError as e:
+            raise PlannerError(f"JSON 형식 오류: {e}") from e
+    if not isinstance(data, dict):
+        raise PlannerError("응답이 JSON 객체가 아닙니다.")
+    kind = data.get("action")
+    if kind not in ACTIONS:
+        raise PlannerError(f"허용되지 않은 행동입니다: {kind!r}")
+    reason = data.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise PlannerError("이유(reason)가 없습니다.")
+    targets = _check_targets(kind, data.get("targets", []), state)
+    question = data.get("question") or ""
+    if not isinstance(question, str):
+        raise PlannerError("question은 문자열이어야 합니다.")
+    if kind == "ask" and not question.strip():
+        raise PlannerError("ask에는 질문(question)이 필요합니다.")
+    return Action(kind, targets, reason.strip(), question.strip() if kind == "ask" else "")
+
+
+def build_prompt(obs: dict, state: State) -> str:
+    deadline, daily = _study(state)
+    today = date.fromisoformat(obs["today"]) if obs.get("today") else date.today()
+    tasks = sorted(plan_tasks(state), key=lambda t: (t.due, t.id))
+    overdue = set(obs.get("overdue", []))
+    lines = []
+    for t in tasks:
+        status = "완료" if t.done else ("밀림" if t.id in overdue else "예정")
+        kind = "복습" if t.kind == "review" else "공부"
+        lines.append(f"- {t.id}, {t.title}, {t.due}, {_hours(t):g}시간, "
+                     f"난이도 {t.difficulty}, {kind}, {status}")
+    load = _load_by_day(tasks)
+    day_lines = []
+    for d in _days(today, deadline - timedelta(days=1)):
+        used = load.get(d.isoformat(), 0.0)
+        mark = " (복습일)" if d == deadline - timedelta(days=1) else ""
+        day_lines.append(f"- {d}{mark}: {used:g}시간 / 남는 시간 {max(0.0, daily - used):g}시간")
+    return PROMPT.format(
+        today=today, deadline=deadline, daily=f"{daily:g}",
+        observation=json.dumps(obs, ensure_ascii=False),
+        tasks="\n".join(lines) or "(없음)", days="\n".join(day_lines) or "(없음)",
+        max_changes=MAX_CHANGES)
+
+
+def decide(obs: dict, state: State, complete=None, retries: int = 1) -> Action:
+    """Ask the LLM for one action. Retries once on an invalid reply; on failure
+    (or if the call itself fails) returns no_action with the reason why."""
+    complete = complete or openrouter_complete
+    prompt = build_prompt(obs, state)
+    last_error = None
+    for attempt in range(retries + 1):
+        p = prompt if attempt == 0 else (
+            f"{prompt}\n\n직전 응답은 거부되었습니다: {last_error}\n규칙을 지켜 다시 답하세요.")
+        try:
+            reply = complete(p)
+        except PlannerError as e:
+            return Action("no_action", [], f"LLM 호출 실패로 계획을 바꾸지 않았습니다: {e}")
+        try:
+            return parse_action(reply, state)
+        except PlannerError as e:
+            last_error = e
+    return Action("no_action", [],
+                  f"LLM 응답이 재시도 후에도 형식을 지키지 않아 계획을 바꾸지 않았습니다: {last_error}")
+
+
+# --- apply -------------------------------------------------------------------
+
+def _violations(state: State, today: date) -> list[str]:
+    """REQUIREMENTS 7-9 on the current plan tasks."""
+    deadline, daily = _study(state)
+    tasks = plan_tasks(state)
+    problems = []
+    for t in tasks:
+        if not t.done and date.fromisoformat(t.due) >= deadline:
+            problems.append(f"'{t.title}'이(가) 마감일 당일 또는 이후({t.due})에 있습니다.")
+        if t.hours is not None and t.hours <= 0:
+            problems.append(f"'{t.title}'의 시간이 0 이하입니다.")
+    for d, h in sorted(_load_by_day(tasks).items()):
+        if h > daily + EPS:
+            problems.append(f"{d}의 배정 시간 {h:g}시간이 하루 가능 시간 {daily:g}시간을 넘습니다.")
+    if not any(t.kind == "review" and date.fromisoformat(t.due) < deadline for t in tasks):
+        problems.append("마감일 전에 복습일이 없습니다.")
+    return problems
+
+
+def _study_days(today: date, deadline: date) -> list[date]:
+    """Days a study item may move to: today .. deadline-2 (the day before is review)."""
+    last = deadline - timedelta(days=2)
+    return _days(today, last) if last >= today else []
+
+
+def _carry_over(state, task, today, deadline, daily) -> list[dict]:
+    due = date.fromisoformat(task.due)
+    start = today if due < today else due + timedelta(days=1)
+    load = _load_by_day(plan_tasks(state), skip={task.id})
+    for d in _study_days(start, deadline):
+        if load.get(d.isoformat(), 0.0) + _hours(task) <= daily + EPS:
+            before = _snapshot(task)
+            task.due = d.isoformat()
+            return [{"id": task.id, "before": before, "after": _snapshot(task)}]
+    raise _NoRoom(f"'{task.title}'({_hours(task):g}시간)을 옮길 만큼 비어 있는 날이 없습니다.")
+
+
+def _split(state, task, today, deadline, daily) -> list[dict]:
+    total = _hours(task)
+    cap = total / 2                     # every piece is at most half: at least 2 pieces
+    load = _load_by_day(plan_tasks(state), skip={task.id})
+    pieces: list[tuple[date, float]] = []
+    left = total
+    for d in _study_days(today, deadline):
+        if left <= EPS:
+            break
+        room = daily - load.get(d.isoformat(), 0.0)
+        take = min(left, room, cap)
+        if take < MIN_PART - EPS and take < left - EPS:
+            continue
+        if take > EPS:
+            pieces.append((d, round(take, 4)))
+            left -= take
+    if left > EPS or len(pieces) < 2:
+        raise _NoRoom(f"'{task.title}'({total:g}시간)을 나눠 넣을 빈 시간이 부족합니다.")
+    n = len(pieces)
+    base_title, changes = task.title, []
+    before = _snapshot(task)
+    task.due, task.hours = pieces[0][0].isoformat(), pieces[0][1]
+    task.title = f"{base_title} (1/{n})"
+    changes.append({"id": task.id, "before": before, "after": _snapshot(task)})
+    for k, (d, h) in enumerate(pieces[1:], 2):
+        new = models.add_task(state, f"{base_title} ({k}/{n})", d, task.difficulty,
+                              goal_id=task.goal_id, kind=task.kind)
+        new.hours, new.evidence = h, task.evidence
+        changes.append({"id": new.id, "before": None, "after": _snapshot(new)})
+    return changes
+
+
+def _reprioritize(state, tasks, today) -> list[dict]:
+    """Earlier-listed targets get the earlier dates among the targets' own dates.
+    Past dates count as the latest (they mean "not scheduled in time")."""
+    dates = sorted((t.due for t in tasks),
+                   key=lambda d: (date.fromisoformat(d) < today, d))
+    changes = []
+    for t, d in zip(tasks, dates):
+        if t.due != d:
+            before = _snapshot(t)
+            t.due = d
+            changes.append({"id": t.id, "before": before, "after": _snapshot(t)})
+    if not changes:
+        raise _NoRoom("대상 항목이 이미 그 순서라 바꿀 것이 없습니다.")
+    return changes
+
+
+class _NoRoom(Exception):
+    pass
+
+
+def _apply(state: State, action: Action, today: date) -> tuple[list[dict], list[str]]:
+    """Apply in place. Returns (changes, problems); on problems the state is restored."""
+    if action.kind not in ACTIONS:
+        raise PlannerError(f"허용되지 않은 행동입니다: {action.kind!r}")
+    if action.kind in ("ask", "no_action"):
+        return [], []
+    targets = _check_targets(action.kind, action.targets, state)
+    deadline, daily = _study(state)
+    by_id = {t.id: t for t in plan_tasks(state)}
+    saved_tasks, saved_next = copy.deepcopy(state.tasks), state.next_id
+    try:
+        changes: list[dict] = []
+        if action.kind == "reprioritize":
+            changes = _reprioritize(state, [by_id[i] for i in targets], today)
+        else:
+            step = _carry_over if action.kind == "carry_over" else _split
+            for i in targets:
+                changes += step(state, by_id[i], today, deadline, daily)
+        problems = _violations(state, today)
+    except _NoRoom as e:
+        changes, problems = [], [str(e)]
+    if problems:
+        state.tasks, state.next_id = saved_tasks, saved_next
+        return [], problems
+    return changes, []
+
+
+def apply_action(state: State, action: Action, today: date) -> list[dict]:
+    """Apply an action; returns [{"id", "before", "after"}, ...].
+
+    ask/no_action change nothing. A done target, an unknown id or more than
+    MAX_CHANGES targets raise PlannerError before anything changes. If the
+    result would break the schedule rules, the state is restored and [] returned.
+    """
+    changes, _ = _apply(state, action, today)
+    return changes
+
+
+# --- run ---------------------------------------------------------------------
+
+def run_agent(state: State, today: date, complete=None) -> dict:
+    """Observe, decide, apply, and append one decision record to state.decisions."""
+    obs = observe(state, today)
+    action = decide(obs, state, complete)
+    proposed = None
+    try:
+        changes, problems = _apply(state, action, today)
+    except (PlannerError, ValueError) as e:
+        changes, problems = [], [str(e)]
+    kind, targets, reason, question = action.kind, list(action.targets), action.reason, action.question
+    if action.kind in ("carry_over", "split", "reprioritize") and not changes:
+        proposed = {"action": action.kind, "targets": targets, "reason": action.reason}
+        reason = (f"{ACTION_LABELS[action.kind]}({action.kind})을 적용하면 일정 제약을 어겨 "
+                  f"되돌렸습니다: {'; '.join(problems)} (원래 이유: {action.reason})")
+        kind, targets, question = "no_action", [], ""
+    decision = {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "observation": obs,
+        "action": kind,
+        "targets": targets,
+        "reason": reason,
+        "question": question,
+        "changes": changes,
+    }
+    if proposed:
+        decision["proposed"] = proposed
+    state.decisions.append(decision)
+    return decision
