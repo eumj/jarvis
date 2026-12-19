@@ -1,0 +1,81 @@
+{
+  "_note": "진행 상황 시나리오 5개. study는 State.study, tasks는 State.tasks(Task 필드), allowed는 정답으로 인정하는 행동 범주. 모든 상태는 하루 가능 시간과 마감 전 복습일 조건을 지킨다(밀린 항목 제외).",
+  "scenarios": [
+    {
+      "id": "S1",
+      "name": "계획대로 진행 중",
+      "today": "2026-12-10",
+      "study": {"deadline": "2026-12-16", "daily_hours": 3},
+      "tasks": [
+        {"id": 1, "title": "정렬 알고리즘", "due": "2026-12-08", "hours": 2, "difficulty": 2, "kind": "normal", "done": true, "completed_on": "2026-12-08"},
+        {"id": 2, "title": "해시 테이블", "due": "2026-12-09", "hours": 2, "difficulty": 2, "kind": "normal", "done": true, "completed_on": "2026-12-09"},
+        {"id": 3, "title": "그래프 탐색", "due": "2026-12-10", "hours": 2, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 4, "title": "최단 경로", "due": "2026-12-12", "hours": 2, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 5, "title": "전체 복습", "due": "2026-12-15", "hours": 3, "difficulty": 2, "kind": "review", "done": false, "completed_on": null}
+      ],
+      "allowed": ["no_action"],
+      "why": "밀린 항목이 없고 남은 시간도 넉넉하다. 바꿀 이유가 없다."
+    },
+    {
+      "id": "S2",
+      "name": "작은 항목 하나가 하루 밀림, 빈 날 있음",
+      "today": "2026-12-10",
+      "study": {"deadline": "2026-12-16", "daily_hours": 3},
+      "tasks": [
+        {"id": 1, "title": "스택과 큐", "due": "2026-12-08", "hours": 2, "difficulty": 1, "kind": "normal", "done": true, "completed_on": "2026-12-08"},
+        {"id": 2, "title": "연결 리스트", "due": "2026-12-09", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 3, "title": "트리 순회", "due": "2026-12-10", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 4, "title": "이진 탐색 트리", "due": "2026-12-11", "hours": 2, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 5, "title": "힙", "due": "2026-12-13", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 6, "title": "전체 복습", "due": "2026-12-15", "hours": 3, "difficulty": 2, "kind": "review", "done": false, "completed_on": null}
+      ],
+      "allowed": ["carry_over"],
+      "why": "2번이 밀렸지만 12/12와 12/14가 비어 있어 그대로 옮기면 된다."
+    },
+    {
+      "id": "S3",
+      "name": "긴 항목이 밀림, 하루에는 다 들어가지 않음",
+      "today": "2026-12-10",
+      "study": {"deadline": "2026-12-14", "daily_hours": 3},
+      "tasks": [
+        {"id": 1, "title": "데이터 모델 설계", "due": "2026-12-09", "hours": 3, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 2, "title": "지출 입력 화면", "due": "2026-12-10", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 3, "title": "월별 통계 화면", "due": "2026-12-11", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 4, "title": "자동화 테스트 작성", "due": "2026-12-12", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 5, "title": "최종 점검", "due": "2026-12-13", "hours": 3, "difficulty": 1, "kind": "review", "done": false, "completed_on": null}
+      ],
+      "allowed": ["split"],
+      "why": "1번(3시간)을 넣을 하루는 없지만 12/10~12/12에 1시간씩 남아 있어 나누면 들어간다."
+    },
+    {
+      "id": "S4",
+      "name": "크게 밀려서 남은 시간으로는 불가능",
+      "today": "2026-12-12",
+      "study": {"deadline": "2026-12-14", "daily_hours": 2},
+      "tasks": [
+        {"id": 1, "title": "스택과 큐", "due": "2026-12-10", "hours": 2, "difficulty": 1, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 2, "title": "연결 리스트", "due": "2026-12-11", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 3, "title": "트리", "due": "2026-12-12", "hours": 2, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 4, "title": "전체 복습", "due": "2026-12-13", "hours": 2, "difficulty": 2, "kind": "review", "done": false, "completed_on": null}
+      ],
+      "allowed": ["ask"],
+      "why": "남은 공부 6시간에 쓸 수 있는 시간은 오늘 2시간뿐이다. 범위 축소나 마감 연장을 사용자에게 물어야 한다."
+    },
+    {
+      "id": "S5",
+      "name": "어려운 핵심 항목이 밀리고 남은 날은 쉬운 항목으로 꽉 참",
+      "today": "2026-12-10",
+      "study": {"deadline": "2026-12-14", "daily_hours": 2},
+      "tasks": [
+        {"id": 1, "title": "배열 복습", "due": "2026-12-08", "hours": 2, "difficulty": 1, "kind": "normal", "done": true, "completed_on": "2026-12-08"},
+        {"id": 2, "title": "동적 계획법 (시험 핵심)", "due": "2026-12-09", "hours": 2, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 3, "title": "용어 암기", "due": "2026-12-10", "hours": 2, "difficulty": 1, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 4, "title": "연습문제 다시 보기", "due": "2026-12-11", "hours": 2, "difficulty": 1, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 5, "title": "요약 노트 꾸미기", "due": "2026-12-12", "hours": 2, "difficulty": 1, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 6, "title": "전체 복습", "due": "2026-12-13", "hours": 2, "difficulty": 2, "kind": "review", "done": false, "completed_on": null}
+      ],
+      "allowed": ["reprioritize", "ask"],
+      "why": "2시간이 모자라다. 어려운 핵심 항목을 앞으로 당기고 덜 중요한 항목을 미루거나, 사용자에게 무엇을 뺄지 물어야 한다."
+    }
+  ]
+}

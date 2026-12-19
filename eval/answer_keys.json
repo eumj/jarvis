@@ -1,0 +1,30 @@
+{
+  "_note": "문서별 정답 주제. 추출된 주제의 제목(공백 제거, 소문자)에 keywords 중 하나가 들어 있으면 그 정답 주제와 일치로 본다. 제목으로 일치하는 정답이 없으면 근거 문장으로 다시 비교한다. not_topics는 문서에 나오지만 주제가 아닌 것(뽑으면 문서에 없는 주제로 센다).",
+  "doc1_syllabus.md": {
+    "topics": [
+      {"title": "스택", "keywords": ["스택", "stack", "후위표기"]},
+      {"title": "큐 (선형 큐, 원형 큐)", "keywords": ["선형큐", "원형큐", "queue"]},
+      {"title": "연결 리스트", "keywords": ["연결리스트", "linkedlist"]},
+      {"title": "이진 트리 순회", "keywords": ["순회", "traversal"]},
+      {"title": "이진 탐색 트리", "keywords": ["이진탐색트리", "bst"]},
+      {"title": "힙과 우선순위 큐", "keywords": ["힙", "heap", "우선순위"]},
+      {"title": "해시 테이블", "keywords": ["해시", "hash", "체이닝"]},
+      {"title": "그래프 탐색 (BFS, DFS)", "keywords": ["그래프", "graph", "너비우선", "깊이우선", "bfs", "dfs"]},
+      {"title": "정렬 알고리즘", "keywords": ["정렬", "sort"]}
+    ],
+    "not_topics": ["배열과 시간 복잡도 기초 (이번 범위에서 제외)", "시험 일시와 준비물", "배점 안내"]
+  },
+  "doc2_assignment.md": {
+    "topics": [
+      {"title": "요구사항 정리", "keywords": ["요구사항", "requirement"]},
+      {"title": "데이터 모델 설계 (SQLite)", "keywords": ["데이터모델", "sqlite", "테이블", "데이터베이스", "스키마"]},
+      {"title": "지출 입력 화면", "keywords": ["입력화면", "입력폼", "지출입력", "form"]},
+      {"title": "입력 검증", "keywords": ["검증", "유효성", "validation", "오류메시지"]},
+      {"title": "월별 통계 화면과 그래프", "keywords": ["통계", "그래프", "차트", "chart", "월별"]},
+      {"title": "자동화 테스트 작성", "keywords": ["테스트", "test"]},
+      {"title": "README 보고서", "keywords": ["readme", "보고서", "문서화"]},
+      {"title": "시연 영상", "keywords": ["영상", "시연", "video", "demo"]}
+    ],
+    "not_topics": ["로그인과 회원 가입 (하지 않아도 됨)", "서버 배포 (하지 않아도 됨)", "제출 방법과 감점 규정"]
+  }
+}
