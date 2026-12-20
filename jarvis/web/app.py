@@ -21,7 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from jarvis import lesson as lessons
 from jarvis import models, sprites
-from jarvis.agent import ACTION_LABELS, plan_tasks, run_agent
+from jarvis.agent import ACTION_LABELS, plain_reason, plan_tasks, run_agent
 from jarvis.planner import PlannerError, openrouter_complete
 from jarvis.rewards import (BOX_COST, GRADE_WEIGHTS, GRADES, ITEM_POOL, SLOTS,
                             InsufficientPoints, level_for_xp)
@@ -59,6 +59,7 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
     data_path = Path(data_path or models.data_path())
     draft_path = data_path.with_name(data_path.stem + ".draft.json")
     llm = complete or openrouter_complete
+    app.jinja_env.filters["plain"] = plain_reason    # older records may hold internal names
 
     # --- storage helpers ---
     def load_state() -> models.State:

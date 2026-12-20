@@ -15,8 +15,8 @@
     <strong>{{ labels.get(d.action, d.action) }} <span class="muted">({{ d.action }})</span></strong>
     <span class="muted">{{ d.time }}</span>
   </div>
-  <p style="margin:8px 0"><b>이유:</b> {{ d.reason }}</p>
-  {% if d.question %}<p style="margin:8px 0"><b>질문:</b> {{ d.question }}</p>{% endif %}
+  <p style="margin:8px 0"><b>이유:</b> {{ d.reason | plain }}</p>
+  {% if d.question %}<p style="margin:8px 0"><b>질문:</b> {{ d.question | plain }}</p>{% endif %}
   {% if d.proposed %}<p class="muted" style="margin:8px 0">원래 제안: {{ labels.get(d.proposed.action, d.proposed.action) }}
     (대상 {{ d.proposed.targets | join(', ') or '없음' }}) → 제약 위반으로 되돌림</p>{% endif %}
   <p class="muted" style="font-size:13px; margin:8px 0">

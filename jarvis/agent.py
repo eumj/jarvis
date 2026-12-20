@@ -49,7 +49,7 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 - split: 하루에 통째로 들어가지 않는 항목을 여러 날의 남는 시간에 나눠 넣는다.
 - reprioritize: targets에 쓴 순서대로 앞의 항목일수록 이른 날짜를 갖도록 대상 항목끼리 날짜를 바꾼다. 시간이 모자랄 때 중요한 항목을 앞으로 당기고 덜 중요한 항목을 뒤로 미룬다.
 - ask: 남은 시간으로 모두 끝낼 수 없어 범위 축소나 마감 연장처럼 사용자의 결정이 필요할 때 질문한다. question에 질문을 쓴다.
-- no_action: 밀린 항목이 없고 계획대로 진행 중이면 아무것도 바꾸지 않는다.
+- no_action: 밀린 항목이 없고 관찰의 weak도 비어 있어 계획대로 진행 중이면 아무것도 바꾸지 않는다. weak가 있으면 no_action이 아니라 add_review나 ask를 고른다.
 - add_review: 관찰의 weak(확인 문제 점수가 60% 미만인 미완료 항목)에 보충 복습 항목(원래 시간의 절반, 최소 0.5시간)을 추가한다. 관찰의 review_fits는 프로그램이 계산한, 보충 복습이 들어갈 빈 날이 있는 항목 id 목록이다. targets에는 review_fits에 있는 id만 쓸 수 있다.
 - weak가 있는데 review_fits가 비어 있으면 보충 복습을 넣을 시간이 없다는 뜻이다. add_review를 고르지 말고 ask로 범위 축소나 마감 연장 등을 사용자에게 묻는다.
 
@@ -60,9 +60,47 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
   add_review의 targets는 review_fits에 있는 id만 됩니다. weak가 있는데 review_fits가 비어 있으면 ask를 고르세요.
 - targets는 최대 {max_changes}개의 항목 id입니다. ask와 no_action은 빈 배열이어도 됩니다.
 - 날짜와 시간은 정하지 마세요. 프로그램이 계산합니다.
-- reason에는 관찰한 숫자를 근거로 이유를 한두 문장의 한국어로 쓰세요.
+- reason에는 관찰한 숫자를 근거로 이유를 한두 문장의 한국어로 쓰세요. reason과 question은 학생에게 그대로 보여 줍니다.
+  관찰의 키 이름(overdue, capacity_left, weak, carry_fits, review_fits 등)이나 행동 이름(carry_over, split 등) 같은 영어 변수 이름은 쓰지 마세요.
+  "밀린 항목", "여유 시간", "확인 문제 점수가 낮은 항목", "이월", "쪼개기", "보충 복습"처럼 쉬운 말로 쓰고, 항목은 id 번호 대신 제목으로 부르세요.
 - JSON 객체 하나만 출력하세요. 설명이나 코드블록은 쓰지 마세요.
 형식: {{"action": "...", "targets": [id, ...], "reason": "...", "question": "ask일 때만"}}"""
+
+
+# Internal names the LLM may still copy into a reason shown to the student.
+PLAIN_WORDS = {
+    "overdue_titles": "밀린 항목", "overdue_hours": "밀린 시간", "overdue": "밀린 항목",
+    "remaining_days": "남은 일수", "remaining_hours": "남은 시간",
+    "completion_rate": "완료율", "capacity_left": "여유 시간", "shortfall": "부족한 시간",
+    "carry_fits": "통째로 옮길 수 있는 항목", "review_fits": "보충 복습을 넣을 수 있는 항목",
+    "weak": "확인 문제 점수가 낮은 항목", "quiz_score": "확인 문제 점수",
+    "targets": "대상", **ACTION_LABELS,
+}
+_NAME = "|".join(sorted(map(re.escape, PLAIN_WORDS), key=len, reverse=True))
+_PAREN_NAME = re.compile(rf"\s*\(\s*(?:{_NAME})\s*\)")
+_BARE_NAME = re.compile(rf"(?<![A-Za-z_])({_NAME})(?![A-Za-z_])(으로|을|를|이|가|은|는|과|와|로)?")
+_PARTICLES = {"을": ("을", "를"), "를": ("을", "를"), "이": ("이", "가"), "가": ("이", "가"),
+              "은": ("은", "는"), "는": ("은", "는"), "과": ("과", "와"), "와": ("과", "와"),
+              "으로": ("으로", "로"), "로": ("으로", "로")}
+
+
+def _with_particle(word: str, particle: str | None) -> str:
+    if not particle:
+        return word
+    code = ord(word[-1]) - 0xAC00
+    final = code % 28 if 0 <= code < 11172 else 0      # 0: no final consonant
+    after_consonant, after_vowel = _PARTICLES[particle]
+    if particle in ("으로", "로"):
+        return word + ("로" if final in (0, 8) else "으로")   # 8: ㄹ
+    return word + (after_consonant if final else after_vowel)
+
+
+def plain_reason(text: str) -> str:
+    """Replace internal field and action names with plain Korean words.
+    "여유 시간(capacity_left)" drops the parenthesis; a bare name is translated
+    and a particle right after it is fixed ("split을" -> "쪼개기를")."""
+    text = _PAREN_NAME.sub("", text or "")
+    return _BARE_NAME.sub(lambda m: _with_particle(PLAIN_WORDS[m.group(1)], m.group(2)), text)
 
 
 @dataclass
@@ -233,7 +271,8 @@ def parse_action(raw: str, state: State) -> Action:
         raise PlannerError("question은 문자열이어야 합니다.")
     if kind == "ask" and not question.strip():
         raise PlannerError("ask에는 질문(question)이 필요합니다.")
-    return Action(kind, targets, reason.strip(), question.strip() if kind == "ask" else "")
+    return Action(kind, targets, plain_reason(reason.strip()),
+                  plain_reason(question.strip()) if kind == "ask" else "")
 
 
 def build_prompt(obs: dict, state: State) -> str:
@@ -481,7 +520,7 @@ def run_agent(state: State, today: date, complete=None) -> dict:
     kind, targets, reason, question = action.kind, list(action.targets), action.reason, action.question
     if action.kind in CHANGING and not changes:
         proposed = {"action": action.kind, "targets": targets, "reason": action.reason}
-        reason = (f"{ACTION_LABELS[action.kind]}({action.kind})을 적용하면 일정 제약을 어겨 "
+        reason = (f"{ACTION_LABELS[action.kind]}을(를) 적용하면 일정 제약을 어겨 "
                   f"되돌렸습니다: {'; '.join(problems)} (원래 이유: {action.reason})")
         kind, targets, question = "no_action", [], ""
     decision = {

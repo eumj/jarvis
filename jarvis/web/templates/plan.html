@@ -16,7 +16,7 @@
   </div>
 
   {% if last and last.action == 'ask' %}
-    <div class="msg error">에이전트의 질문: {{ last.question }}</div>
+    <div class="msg error">에이전트의 질문: {{ last.question | plain }}</div>
   {% endif %}
 
   <div class="card">
