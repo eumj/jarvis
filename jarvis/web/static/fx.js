@@ -52,17 +52,35 @@ window.FX = (function () {
     });
   }
 
+  // Level up: same controls as the loot box. While the intro plays, Space (or a click)
+  // skips to the final frame; after that, click / Enter / Space closes it.
   function levelUp(ov) {
     const cx = innerWidth / 2, cy = innerHeight / 2 - 30;
     const gold = ['#ffcd75', '#ef7d57', '#ffffff', '#a7f070', '#73eff7'];
+    const INTRO = 1400;   // pop + subtitle + note animations finish by then
+    const timers = [];
+    let done = false;
     shake(document.body);
     burst(cx, cy, gold, 60, 360);
-    setTimeout(() => burst(cx, cy, gold, 40, 520), 350);
-    setTimeout(() => burst(cx - 220, cy + 80, gold, 18, 160), 700);
-    setTimeout(() => burst(cx + 220, cy + 80, gold, 18, 160), 850);
+    timers.push(setTimeout(() => burst(cx, cy, gold, 40, 520), 350));
+    timers.push(setTimeout(() => burst(cx - 220, cy + 80, gold, 18, 160), 700));
+    timers.push(setTimeout(() => burst(cx + 220, cy + 80, gold, 18, 160), 850));
     tone([[523, .08], [659, .08], [784, .08], [1047, .16], [0, .04], [784, .08], [1047, .32]]);
-    closeOnClick(ov);
-    setTimeout(() => ov.isConnected && ov.remove(), 4500);
+    function finish(skipped) {
+      if (done) return; done = true;
+      timers.forEach(clearTimeout);
+      document.removeEventListener('keydown', onKey);
+      if (skipped) {
+        ov.classList.add('skipped');
+        document.querySelectorAll('.fx-px').forEach(p => p.remove());
+      }
+      const hint = ov.querySelector('.fx-hint'); if (hint) hint.textContent = '클릭 · Enter · SPACE로 닫기';
+      setTimeout(() => closeOnClick(ov), 400);
+    }
+    timers.push(setTimeout(() => finish(false), INTRO));
+    function onKey(e) { if (isSpace(e)) { e.preventDefault(); finish(true); } }
+    document.addEventListener('keydown', onKey);
+    ov.addEventListener('click', () => finish(true), { once: true });
   }
 
   // Loot box: the box rattles and glows in the rarity colour, then bursts open.

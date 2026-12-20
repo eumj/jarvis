@@ -136,6 +136,10 @@ a.topic:hover { color:var(--accent) !important; border-bottom-color:var(--accent
           background:var(--accent); box-shadow: var(--frame), inset 0 -4px 0 0 var(--accent-d);
           animation: lv-rise .5s steps(5) .5s both; }
 .lv-note { position:relative; margin-top:14px; color:#a7f070; font-size:15px; animation: lv-rise .5s steps(5) .8s both; }
+/* skipped: jump straight to the final frame */
+.fx-overlay.skipped .fx-flash { display:none; }
+.fx-overlay.skipped .lv-text { animation: lv-color .4s steps(1) infinite; }
+.fx-overlay.skipped .lv-sub, .fx-overlay.skipped .lv-note { animation:none; }
 @keyframes lv-rise { from { transform:translateY(40px); opacity:0; } to { transform:none; opacity:1; } }
 
 @media (prefers-reduced-motion: reduce) { .fx-rays, .lv-text, .shake { animation:none !important; } }
