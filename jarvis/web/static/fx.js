@@ -41,11 +41,14 @@ window.FX = (function () {
     if (calm) return;
     el = el || document.body; el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake');
   }
+  const isSpace = e => e.code === 'Space' || e.key === ' ';
   function closeOnClick(overlay) {
     const close = () => overlay.remove();
     overlay.addEventListener('click', close);
     document.addEventListener('keydown', function k(e) {
-      if (e.key === 'Escape' || e.key === 'Enter') { document.removeEventListener('keydown', k); close(); }
+      if (e.key === 'Escape' || e.key === 'Enter' || isSpace(e)) {
+        e.preventDefault(); document.removeEventListener('keydown', k); close();
+      }
     });
   }
 
@@ -81,7 +84,8 @@ window.FX = (function () {
       box.classList.remove('charging', 'hard');
       const f = document.createElement('div'); f.className = 'fx-flash'; ov.appendChild(f);
       ov.classList.add('opened');
-      const hint = ov.querySelector('.fx-hint'); if (hint) hint.textContent = '클릭하거나 Enter로 닫기';
+      document.removeEventListener('keydown', onKey);
+      const hint = ov.querySelector('.fx-hint'); if (hint) hint.textContent = '클릭 · Enter · SPACE로 닫기';
       const r = box.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 3;
       shake(ov);
       burst(cx, cy, colors, [24, 40, 60, 90][tier], [180, 260, 360, 480][tier]);
@@ -92,7 +96,11 @@ window.FX = (function () {
       setTimeout(() => closeOnClick(ov), 400);
     }
     const auto = setTimeout(open, charge);
-    ov.addEventListener('click', () => { if (!opened) { clearTimeout(auto); open(); } }, { once: true });
+    const skip = () => { if (!opened) { clearTimeout(auto); open(); } };
+    // Space (or a click) skips the build-up and opens the box at once
+    function onKey(e) { if (isSpace(e)) { e.preventDefault(); skip(); } }
+    document.addEventListener('keydown', onKey);
+    ov.addEventListener('click', skip, { once: true });
   }
 
   return { tone, burst, shake, closeOnClick, levelUp, lootBox };

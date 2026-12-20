@@ -184,7 +184,7 @@
     <div class="lb-grade">{{ got_info[0] }} · {{ got_info[1] }}</div>
     <div class="lb-name">{{ got }}</div>
   </div>
-  <div class="fx-hint" id="lb-hint">두근두근...</div>
+  <div class="fx-hint" id="lb-hint">두근두근... <span class="key">SPACE</span> 건너뛰기</div>
 </div>
 <script>FX.lootBox(document.getElementById('fx-box'), document.getElementById('lb-box'),
   {{ {'일반': 0, '희귀': 1, '에픽': 2, '레전더리': 3}[got_info[0]] }}, {{ gcolor|tojson }});</script>
