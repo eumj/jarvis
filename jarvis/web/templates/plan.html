@@ -10,7 +10,8 @@
 
   <div class="card stats">
     <div><b>{{ done_count }}/{{ total }}</b>완료</div>
-    <div><b>Lv {{ level }}</b>{{ state.xp }} XP</div>
+    <div class="xp"><b>Lv {{ level }}</b>{{ state.xp }} / {{ xp_next }} XP
+      <div class="xpbar" title="다음 레벨까지 {{ xp_next - state.xp }} XP"><span style="flex:{{ xp_in }}"></span><i style="flex:{{ xp_next - state.xp }}"></i></div></div>
     <div><b>{{ state.points }}</b>포인트</div>
     <div><b>{{ state.streak }}일</b>연속</div>
   </div>

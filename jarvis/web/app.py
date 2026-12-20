@@ -16,7 +16,7 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
-from flask import Flask, flash, redirect, render_template, request, url_for
+from flask import Flask, flash, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 
 from jarvis import lesson as lessons
@@ -24,7 +24,7 @@ from jarvis import models, sprites
 from jarvis.agent import ACTION_LABELS, plain_reason, plan_tasks, run_agent
 from jarvis.planner import PlannerError, openrouter_complete
 from jarvis.rewards import (BOX_COST, GRADE_WEIGHTS, GRADES, ITEM_POOL, SLOTS,
-                            InsufficientPoints, level_for_xp)
+                            InsufficientPoints, level_for_xp, xp_for_level)
 from jarvis.scheduler import Infeasible, build_schedule, study_days, validate_inputs
 from jarvis.scope import Topic, extract_topics
 
@@ -82,7 +82,8 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
 
     @app.context_processor
     def _globals():
-        return {"labels": ACTION_LABELS}
+        # levelup: shown once by base.html's arcade effect, right after the level changes
+        return {"labels": ACTION_LABELS, "levelup": session.pop("levelup", None)}
 
     # --- 1. scope input ---
     @app.get("/")
@@ -213,9 +214,12 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
             days.setdefault(t.due, []).append(t)
         daily = state.study.get("daily_hours") if state.study else None
         last = state.decisions[-1] if state.decisions else None
+        level = level_for_xp(state.xp)
+        lo, hi = xp_for_level(level), xp_for_level(level + 1)
         return render_template(
             "plan.html", state=state, days=days, today=today.isoformat(), daily=daily,
-            level=level_for_xp(state.xp), last=last, has_plan=bool(tasks),
+            level=level, xp_next=hi, xp_in=state.xp - lo,
+            last=last, has_plan=bool(tasks),
             done_count=sum(t.done for t in tasks), total=len(tasks))
 
     # --- 4. done check ---
@@ -234,6 +238,7 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         msg = f"완료! +{r['xp']} XP, 연속 {r['streak']}일"
         if r["leveled_up"]:
             msg += f", 레벨 {r['level']} 달성"
+            session["levelup"] = r["level"]
         flash(msg, "ok")
         return redirect(url_for("plan"))
 
@@ -337,6 +342,8 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         save_state(state)
         result["reward"] = r["reward"]
         result["was_done"] = was_done
+        if r["reward"] and r["reward"]["leveled_up"]:
+            session["levelup"] = r["reward"]["level"]
         return render_study(state, task, result)
 
     # --- 7. closet: loot box and dress-up (never touches the plan or XP) ---
@@ -356,6 +363,8 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
                     for s in SLOTS]
         got = request.args.get("got")
         got = got if got in sprites.ITEM_INFO else None
+        # play the box-opening effect once, on the page right after opening (not on reload)
+        reveal = got is not None and session.pop("reveal", None) == got
         total_weight = sum(GRADE_WEIGHTS)
         return render_template(
             "closet.html", state=state, level=level_for_xp(state.xp), slot=slot,
@@ -364,7 +373,9 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
             pool_size=sum(len(v) for v in ITEM_POOL.values()),
             character=sprites.character_svg(state.equipped),
             box=sprites.box_svg(opened=got is not None), got=got,
-            got_info=sprites.ITEM_INFO.get(got), box_cost=BOX_COST,
+            got_info=sprites.ITEM_INFO.get(got), box_cost=BOX_COST, reveal=reveal,
+            box_closed=sprites.box_svg(scale=12), box_open=sprites.box_svg(opened=True, scale=12),
+            got_icon=sprites.icon_svg(got, 128) if got else "",
             odds=[(g, round(w * 100 / total_weight)) for g, w in zip(GRADES, GRADE_WEIGHTS)])
 
     @app.post("/closet/open")
@@ -377,6 +388,7 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
                   "일정 항목을 완료하면 포인트가 쌓입니다.", "error")
             return redirect(url_for("closet"))
         save_state(state)
+        session["reveal"] = item.name
         flash(f"상자에서 [{item.grade}] {item.name} ({item.slot})을(를) 얻었습니다!", "ok")
         return redirect(url_for("closet", got=item.name))
 
