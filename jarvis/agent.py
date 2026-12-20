@@ -50,10 +50,14 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 - reprioritize: targets에 쓴 순서대로 앞의 항목일수록 이른 날짜를 갖도록 대상 항목끼리 날짜를 바꾼다. 시간이 모자랄 때 중요한 항목을 앞으로 당기고 덜 중요한 항목을 뒤로 미룬다.
 - ask: 남은 시간으로 모두 끝낼 수 없어 범위 축소나 마감 연장처럼 사용자의 결정이 필요할 때 질문한다. question에 질문을 쓴다.
 - no_action: 밀린 항목이 없고 계획대로 진행 중이면 아무것도 바꾸지 않는다.
-- add_review: 관찰의 weak(확인 문제 점수가 60% 미만인 미완료 항목)에 있는 항목에 보충 복습 시간을 빈 날에 추가한다. 이해가 부족한 주제가 있고 남는 시간이 있을 때 쓴다. weak에 없는 항목에는 쓸 수 없다. 남는 시간이 없으면 ask로 사용자에게 묻는다.
+- add_review: 관찰의 weak(확인 문제 점수가 60% 미만인 미완료 항목)에 보충 복습 항목(원래 시간의 절반, 최소 0.5시간)을 추가한다. 관찰의 review_fits는 프로그램이 계산한, 보충 복습이 들어갈 빈 날이 있는 항목 id 목록이다. targets에는 review_fits에 있는 id만 쓸 수 있다.
+- weak가 있는데 review_fits가 비어 있으면 보충 복습을 넣을 시간이 없다는 뜻이다. add_review를 고르지 말고 ask로 범위 축소나 마감 연장 등을 사용자에게 묻는다.
 
 규칙:
 - 완료한 항목과 복습 항목은 targets에 넣지 마세요. 복습일은 마감 전날로 고정입니다.
+- 관찰의 carry_fits와 review_fits는 프로그램이 날짜별 남는 시간으로 계산한 값이니 그대로 따르세요.
+  carry_over의 targets는 carry_fits에 있는 id만 됩니다. 밀린 항목이 carry_fits에 없으면 통째로 옮길 날이 없다는 뜻이니 split(나눠 넣을 시간이 있을 때)이나 ask를 고르세요.
+  add_review의 targets는 review_fits에 있는 id만 됩니다. weak가 있는데 review_fits가 비어 있으면 ask를 고르세요.
 - targets는 최대 {max_changes}개의 항목 id입니다. ask와 no_action은 빈 배열이어도 됩니다.
 - 날짜와 시간은 정하지 마세요. 프로그램이 계산합니다.
 - reason에는 관찰한 숫자를 근거로 이유를 한두 문장의 한국어로 쓰세요.
@@ -129,7 +133,36 @@ def observe(state: State, today: date) -> dict:
         "shortfall": round(max(0.0, remaining_hours - available), 2),
         "weak": [{"id": t.id, "title": t.title, "score": t.quiz_score}
                  for t in sorted(open_tasks, key=lambda t: (t.due, t.id)) if _is_weak(t)],
+        # overdue ids that fit whole on some study day: carry_over can move them (code-computed)
+        "carry_fits": [i for i in overdue if _carry_day(tasks, next(t for t in open_tasks if t.id == i),
+                                                         today, deadline, daily)],
+        # weak ids whose supplementary review fits on some study day (computed by code)
+        "review_fits": [t.id for t in sorted(open_tasks, key=lambda t: (t.due, t.id))
+                        if _is_weak(t) and _review_day(tasks, t, today, deadline, daily)],
     }
+
+
+def _carry_day(tasks: list[Task], task: Task, today: date, deadline: date,
+               daily: float) -> date | None:
+    """Earliest study day where the whole task fits (the same rule _carry_over uses)."""
+    due = date.fromisoformat(task.due)
+    start = today if due < today else due + timedelta(days=1)
+    load = _load_by_day(tasks, skip={task.id})
+    for d in _study_days(start, deadline):
+        if load.get(d.isoformat(), 0.0) + _hours(task) <= daily + EPS:
+            return d
+    return None
+
+
+def _review_day(tasks: list[Task], task: Task, today: date, deadline: date,
+                daily: float) -> date | None:
+    """Earliest study day (today .. deadline-2) with room for task's supplementary review."""
+    hours = _review_hours(_hours(task))
+    load = _load_by_day(tasks)
+    for d in _study_days(today, deadline):
+        if load.get(d.isoformat(), 0.0) + hours <= daily + EPS:
+            return d
+    return None
 
 
 def _is_weak(t: Task) -> bool:
@@ -316,16 +349,13 @@ def _changes_since(state: State, before: dict[int, dict], first: list[int]) -> l
 
 
 def _carry_over(state, task, today, deadline, daily) -> list[dict]:
-    due = date.fromisoformat(task.due)
-    start = today if due < today else due + timedelta(days=1)
-    load = _load_by_day(plan_tasks(state), skip={task.id})
-    for d in _study_days(start, deadline):
-        if load.get(d.isoformat(), 0.0) + _hours(task) <= daily + EPS:
-            before = {t.id: _snapshot(t) for t in plan_tasks(state)}
-            task.due = d.isoformat()
-            _renumber_parts(state, task)
-            return _changes_since(state, before, [task.id])
-    raise _NoRoom(f"'{task.title}'({_hours(task):g}시간)을 옮길 만큼 비어 있는 날이 없습니다.")
+    d = _carry_day(plan_tasks(state), task, today, deadline, daily)
+    if d is None:
+        raise _NoRoom(f"'{task.title}'({_hours(task):g}시간)을 옮길 만큼 비어 있는 날이 없습니다.")
+    before = {t.id: _snapshot(t) for t in plan_tasks(state)}
+    task.due = d.isoformat()
+    _renumber_parts(state, task)
+    return _changes_since(state, before, [task.id])
 
 
 def _split(state, task, today, deadline, daily) -> list[dict]:
@@ -384,14 +414,13 @@ def _review_hours(h: float) -> float:
 
 def _add_review(state, task, today, deadline, daily) -> list[dict]:
     hours = _review_hours(_hours(task))
-    load = _load_by_day(plan_tasks(state))
-    for d in _study_days(today, deadline):
-        if load.get(d.isoformat(), 0.0) + hours <= daily + EPS:
-            new = models.add_task(state, REVIEW_PREFIX + lesson_key(task.title), d,
-                                  task.difficulty, goal_id=task.goal_id, kind="normal")
-            new.hours, new.evidence = hours, task.evidence
-            return [{"id": new.id, "before": None, "after": _snapshot(new)}]
-    raise _NoRoom(f"'{task.title}'의 보충 복습({hours:g}시간)을 넣을 빈 날이 없습니다.")
+    d = _review_day(plan_tasks(state), task, today, deadline, daily)
+    if d is None:
+        raise _NoRoom(f"'{task.title}'의 보충 복습({hours:g}시간)을 넣을 빈 날이 없습니다.")
+    new = models.add_task(state, REVIEW_PREFIX + lesson_key(task.title), d,
+                          task.difficulty, goal_id=task.goal_id, kind="normal")
+    new.hours, new.evidence = hours, task.evidence
+    return [{"id": new.id, "before": None, "after": _snapshot(new)}]
 
 
 class _NoRoom(Exception):

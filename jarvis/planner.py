@@ -10,6 +10,7 @@ from datetime import date, timedelta
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "anthropic/claude-sonnet-4.5"   # override with OPENROUTER_MODEL
 MAX_ITEMS = 60
+MAX_TOKENS = 6000   # a ceiling only; a full Korean lesson needs ~3000 (2000 cut it off)
 
 PROMPT = """사용자의 자기계발 목표를 {days}일 안에 실행할 수 있는 작은 과제로 나눠 주세요.
 목표: {goal}
@@ -105,7 +106,7 @@ def openrouter_complete(prompt: str) -> str:
             "OPENROUTER_API_KEY가 없습니다. .env.example을 .env로 복사해 키를 넣어 주세요.")
     body = json.dumps({
         "model": os.environ.get("OPENROUTER_MODEL", MODEL),
-        "max_tokens": 2000,
+        "max_tokens": MAX_TOKENS,
         "messages": [{"role": "user", "content": prompt}],
     }).encode()
     req = urllib.request.Request(
