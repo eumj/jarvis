@@ -182,6 +182,21 @@ REVIEW_PREFIX = "보충 복습: "
 # observe(...)["weak"] == [{"id": int, "title": str, "score": float}, ...]
 ```
 
+LLM이 돌려줄 JSON 형식(`parse_lesson`의 입력, 코드블록이나 앞뒤 설명이 붙어도 JSON 객체를 찾아 읽음):
+```json
+{"objectives": ["...", "..."], "summary": "...", "example": "...",
+ "quiz": [{"q": "...", "choices": ["...", "...", "...", "..."], "answer": 0, "explain": "..."}],
+ "keywords": ["..."]}
+```
+`answer`는 0부터 센 보기 번호다. `keywords`는 없어도 된다(빈 목록).
+
+세부 규칙:
+- `grade`: `answers` 길이가 문제 수보다 짧으면 모자란 문제는 `None`(오답). `score = correct / total`, `passed = score >= PASS_SCORE`.
+- `record_quiz`: 복습 항목(`kind="review"`)이나 없는 id는 각각 `ValueError`, `KeyError`. 미완료 항목은 통과 시 `complete_task`를 불러 그 결과를 `reward`로 돌려준다. 이미 완료한 항목은 점수와 시도 횟수만 갱신하고 `reward`는 `None`.
+- `weak`: 미완료이고 복습 항목이 아니며 `quiz_score`가 있고 `PASS_SCORE` 미만인 계획 항목. 원소는 `{"id", "title", "score"}`.
+- `add_review` 적용: 대상마다 `"보충 복습: " + lesson_key(제목)` 제목의 `kind="normal"` 항목을 만든다. 시간은 `min(원래 시간, max(0.5, 원래 시간/2를 0.25 단위로 반올림))`, 난이도·`goal_id`·근거 문장은 원래 항목과 같다. 날짜는 오늘부터 마감 이틀 전까지 중 그 시간이 들어가는 가장 이른 날이다. 변경 기록은 `{"id": 새 id, "before": None, "after": {...}}`.
+- `add_review` 거부(`PlannerError`): 대상이 없음, 4개 이상, 완료·복습 항목, `weak`에 없는 항목, 같은 제목의 미완료 보충 복습 항목이 이미 있음.
+
 화면 경로: `GET /study/<id>`, `POST /study/<id>/generate`(폼 `force=1`이면 다시 만들기), `POST /study/<id>/quiz`(폼 `q0`, `q1`, ... = 고른 보기 번호). 복습 항목의 공부 화면은 앞 주제들의 공부 화면 링크를 보여 준다.
 
 ### 설계 메모
