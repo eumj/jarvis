@@ -103,3 +103,89 @@ def create_app(data_path: Path, complete=None, today_fn=date.today) -> Flask
 - 테스트는 모두 가짜 `complete` 함수를 쓴다. 실제 LLM은 `eval/run_eval.py`와 화면 수동 확인에서만 부른다.
 - 에이전트는 `complete_task`, XP, 포인트를 건드리지 않는다. `apply_action`은 `Task`의 `due`, `hours`, 순서만 바꾼다.
 - 범위 밖: PDF·파일 업로드, 3회 반복 일치율, 로그인, 배포, 다중 사용자.
+
+## 5. 추가 계획: 공부 자료와 확인 문제 (L1~L9, 12/21)
+
+순서는 처음과 같다: 이 계획 커밋 → 별도 세션에서 테스트와 평가 작성(구현 전이라 실패해야 함) → 구현(새 테스트와 기존 171개 모두 통과).
+
+기존 시험 `test_agent.py`는 `ACTIONS`가 다섯 개인지 검사한다. 시험을 고치지 않기 위해 `ACTIONS`는 그대로 두고 `add_review`는 `STUDY_ACTIONS`에 따로 둔다. `parse_action`과 프롬프트는 `ALL_ACTIONS`를 쓴다.
+
+### 인수 기준
+
+| # | 인수 기준 | 확인 방법 |
+|---|---|---|
+| L1 | `parse_lesson`이 돌려주는 `Lesson`에 목표 2~5개, 설명, 예제, 문제 3~5개, 검색어 0~5개가 있다 | 테스트 |
+| L2 | 개수 위반, 보기 수 ≠ 4, 중복 보기, 정답 번호 범위 밖, 빈 문자열, `http`가 들어간 응답은 `PlannerError`. `generate_lesson`은 1회 재시도 후 `PlannerError`. 화면 실패 시 상태 파일이 바뀌지 않는다 | 테스트 |
+| L3 | 프롬프트에 주제, 근거 문장, 원문이 들어간다. 원문은 `/topics/confirm` 때 `state.study["source"]`에 저장된다(20,000자에서 자름) | 테스트 |
+| L4 | 같은 주제 자료는 한 번만 생성된다(가짜 LLM 호출 수로 확인). "(k/n)"과 "보충 복습: " 항목은 같은 `lesson_key`. `force`일 때만 다시 만든다 | 테스트 |
+| L5 | 제출 전 HTML에 정답 표시나 해설이 없다. `grade`가 문제별 결과와 점수를 돌려준다. 답을 안 고른 문제는 오답 | 테스트 |
+| L6 | 점수 ≥ 0.6이면 `complete_task`와 같은 보상, 미만이면 미완료 + 점수 기록, `quiz_attempts` 증가. `/done`은 그대로 | 테스트 |
+| L7 | `observe`에 `weak` 목록. `add_review`가 규칙대로 항목을 추가하고, 잘못된 대상은 `PlannerError`, 빈 날이 없으면 되돌린 뒤 `no_action` 기록 | 테스트 |
+| L8 | `add_review` 결정이 `changes`(이전 값 `None`)와 함께 기록된다 | 테스트 |
+| L9 | 테스트 클라이언트로 일정 → 공부 화면 → 자료 생성 → 제출 → 결과 흐름이 200. LLM 오류 시에도 500이 아니다. 브라우저로도 직접 수행 | 테스트 + 브라우저 |
+| LE1 | 실제 LLM으로 예시 문서 2개에서 주제 3개씩, 자료 6개 생성: 형식 통과 6/6(재시도 포함), 링크 0개 | 수동 실행 |
+| LE2 | 자료 5개를 본인이 채점(설명이 맞는가, 범위 안인가, 문제 정답과 해설이 맞는가): 세 항목 모두 "예"인 자료 4개 이상 | `eval/human-grading.md` |
+| LE3 | 실제 LLM 시나리오: S6(약한 주제 + 빈 시간 있음) → `add_review`, S7(약한 주제 + 빈 시간 없음) → `ask`. 기존 S1~S5도 다시 돌려 허용 행동 유지 | 수동 실행 |
+
+### 바꿀 파일
+| 파일 | 내용 |
+|---|---|
+| `jarvis/lesson.py` (새 파일) | 자료 프롬프트, 응답 검증, 생성, 채점 |
+| `jarvis/models.py` | `Task.quiz_score`, `Task.quiz_attempts`, `State.lessons`, `record_quiz`. 예전 JSON도 읽힌다 |
+| `jarvis/agent.py` | `weak` 관찰, `add_review` 검증과 적용, 프롬프트 설명 |
+| `jarvis/web/app.py`, `templates/study.html`, `plan.html` | 공부 화면, 경로 3개, 일정에 링크와 점수 |
+| `tests/test_lesson.py`, `tests/test_study_web.py` | 별도 세션에서 작성 |
+| `eval/run_lesson_eval.py`, `eval/scenarios_study.json` | 별도 세션에서 작성 (기존 평가 파일은 고치지 않음) |
+
+### 테스트가 부를 함수
+```python
+# jarvis/lesson.py
+PASS_SCORE = 0.6
+MAX_SOURCE_CHARS = 20000
+
+@dataclass
+class Question:
+    q: str
+    choices: list[str]       # 4개
+    answer: int              # 0~3
+    explain: str
+
+@dataclass
+class Lesson:
+    topic: str
+    objectives: list[str]    # 2~5
+    summary: str
+    example: str
+    quiz: list[Question]     # 3~5
+    keywords: list[str]      # 0~5
+
+def lesson_key(title: str) -> str          # "주제 (2/3)" → "주제", "보충 복습: 주제" → "주제"
+def build_lesson_prompt(topic: str, evidence: str, source: str) -> str
+def parse_lesson(raw: str, topic: str) -> Lesson                       # 위반: PlannerError
+def generate_lesson(topic: str, evidence: str, source: str, complete, retries: int = 1) -> Lesson
+def grade(lesson: Lesson, answers: list[int | None]) -> dict
+    # {"correct": int, "total": int, "score": float(0~1), "passed": bool,
+    #  "results": [{"chosen": int|None, "answer": int, "correct": bool, "explain": str}]}
+
+# jarvis/models.py
+Task.quiz_score: float | None = None
+Task.quiz_attempts: int = 0
+State.lessons: dict = {}                    # lesson_key -> asdict(Lesson)
+def record_quiz(state: State, task_id: int, result: dict, today: date) -> dict
+    # {"passed", "score", "reward": complete_task 결과 또는 None}. 이미 완료한 항목은 점수만 갱신
+
+# jarvis/agent.py
+ACTIONS = (...기존 5개 그대로...)
+STUDY_ACTIONS = ("add_review",)
+ALL_ACTIONS = ACTIONS + STUDY_ACTIONS
+REVIEW_PREFIX = "보충 복습: "
+# observe(...)["weak"] == [{"id": int, "title": str, "score": float}, ...]
+```
+
+화면 경로: `GET /study/<id>`, `POST /study/<id>/generate`(폼 `force=1`이면 다시 만들기), `POST /study/<id>/quiz`(폼 `q0`, `q1`, ... = 고른 보기 번호). 복습 항목의 공부 화면은 앞 주제들의 공부 화면 링크를 보여 준다.
+
+### 설계 메모
+- 자료 생성은 사용자가 버튼을 눌렀을 때만 한다(일정을 만들 때 한꺼번에 만들지 않음). LLM 호출 수와 비용을 줄이기 위해서다.
+- 정답은 서버에만 있다. 채점은 `grade`가 하고 LLM은 채점에 쓰지 않는다.
+- 검색어만 주고 링크는 받지 않는다. LLM이 없는 주소를 만들어 낼 수 있어서다.
+- 범위 밖: 서술형 문제, 진단 퀴즈, 문제 자동 난이도 조절, 자료 PDF 내보내기.
