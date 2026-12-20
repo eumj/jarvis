@@ -13,16 +13,21 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from jarvis import models
+from jarvis.lesson import PASS_SCORE, REVIEW_PREFIX, lesson_key
 from jarvis.models import State, Task
 from jarvis.planner import PlannerError, openrouter_complete
 
 ACTIONS = ("carry_over", "split", "reprioritize", "ask", "no_action")
+STUDY_ACTIONS = ("add_review",)          # study-materials extension (REQUIREMENTS L7)
+ALL_ACTIONS = ACTIONS + STUDY_ACTIONS
+CHANGING = ("carry_over", "split", "reprioritize", "add_review")
 MAX_CHANGES = 3
 EPS = 1e-9
 MIN_PART = 0.25          # smallest piece split puts on a day (hours)
+MIN_REVIEW = 0.5         # shortest supplementary review (hours)
 
 ACTION_LABELS = {"carry_over": "이월", "split": "쪼개기", "reprioritize": "우선순위 변경",
-                 "ask": "질문", "no_action": "무행동"}
+                 "ask": "질문", "no_action": "무행동", "add_review": "보충 복습"}
 
 PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니다. 아래 상황을 보고 행동 하나를 고르세요.
 
@@ -33,7 +38,7 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 관찰:
 {observation}
 
-항목 목록 (id, 제목, 날짜, 시간, 난이도, 종류, 상태):
+항목 목록 (id, 제목, 날짜, 시간, 난이도, 종류, 상태, 확인 문제 점수):
 {tasks}
 
 오늘부터 마감 전날까지 날짜별 배정 시간 / 남는 시간:
@@ -45,6 +50,7 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 - reprioritize: targets에 쓴 순서대로 앞의 항목일수록 이른 날짜를 갖도록 대상 항목끼리 날짜를 바꾼다. 시간이 모자랄 때 중요한 항목을 앞으로 당기고 덜 중요한 항목을 뒤로 미룬다.
 - ask: 남은 시간으로 모두 끝낼 수 없어 범위 축소나 마감 연장처럼 사용자의 결정이 필요할 때 질문한다. question에 질문을 쓴다.
 - no_action: 밀린 항목이 없고 계획대로 진행 중이면 아무것도 바꾸지 않는다.
+- add_review: 관찰의 weak(확인 문제 점수가 60% 미만인 미완료 항목)에 있는 항목에 보충 복습 시간을 빈 날에 추가한다. 이해가 부족한 주제가 있고 남는 시간이 있을 때 쓴다. weak에 없는 항목에는 쓸 수 없다. 남는 시간이 없으면 ask로 사용자에게 묻는다.
 
 규칙:
 - 완료한 항목과 복습 항목은 targets에 넣지 마세요. 복습일은 마감 전날로 고정입니다.
@@ -121,7 +127,15 @@ def observe(state: State, today: date) -> dict:
         "completion_rate": round(sum(t.done for t in tasks) / len(tasks), 4) if tasks else 0.0,
         "capacity_left": round(max(0.0, available - remaining_hours), 2),
         "shortfall": round(max(0.0, remaining_hours - available), 2),
+        "weak": [{"id": t.id, "title": t.title, "score": t.quiz_score}
+                 for t in sorted(open_tasks, key=lambda t: (t.due, t.id)) if _is_weak(t)],
     }
+
+
+def _is_weak(t: Task) -> bool:
+    """Open study task whose latest quiz score is below the pass line (L7)."""
+    return (not t.done and t.kind != "review" and t.quiz_score is not None
+            and t.quiz_score < PASS_SCORE - EPS)
 
 
 # --- parse / decide ----------------------------------------------------------
@@ -142,10 +156,20 @@ def _check_targets(kind: str, targets, state: State) -> list[int]:
             raise PlannerError(f"{i}번 항목은 이미 완료해서 바꿀 수 없습니다.")
         if by_id[i].kind == "review" and kind in ("carry_over", "split", "reprioritize"):
             raise PlannerError(f"{i}번은 복습 항목이라 옮기거나 나눌 수 없습니다 (복습일은 마감 전날 고정).")
-    if kind in ("carry_over", "split") and not targets:
+    if kind in ("carry_over", "split", "add_review") and not targets:
         raise PlannerError(f"{kind}에는 대상 항목이 필요합니다.")
     if kind == "reprioritize" and len(targets) < 2:
         raise PlannerError("reprioritize에는 대상 항목이 2개 이상 필요합니다.")
+    if kind == "add_review":
+        open_titles = {t.title for t in plan_tasks(state) if not t.done}
+        for i in targets:
+            t = by_id[i]
+            if t.kind == "review":
+                raise PlannerError(f"{i}번은 복습 항목이라 보충 복습 대상이 아닙니다.")
+            if not _is_weak(t):
+                raise PlannerError(f"{i}번은 확인 문제 점수가 60% 미만이 아니라 보충 복습 대상이 아닙니다.")
+            if REVIEW_PREFIX + lesson_key(t.title) in open_titles:
+                raise PlannerError(f"{i}번 주제는 이미 보충 복습이 잡혀 있습니다.")
     return list(targets)
 
 
@@ -165,7 +189,7 @@ def parse_action(raw: str, state: State) -> Action:
     if not isinstance(data, dict):
         raise PlannerError("응답이 JSON 객체가 아닙니다.")
     kind = data.get("action")
-    if kind not in ACTIONS:
+    if kind not in ALL_ACTIONS:
         raise PlannerError(f"허용되지 않은 행동입니다: {kind!r}")
     reason = data.get("reason")
     if not isinstance(reason, str) or not reason.strip():
@@ -188,8 +212,9 @@ def build_prompt(obs: dict, state: State) -> str:
     for t in tasks:
         status = "완료" if t.done else ("밀림" if t.id in overdue else "예정")
         kind = "복습" if t.kind == "review" else "공부"
+        score = "-" if t.quiz_score is None else f"{round(t.quiz_score * 100)}%"
         lines.append(f"- {t.id}, {t.title}, {t.due}, {_hours(t):g}시간, "
-                     f"난이도 {t.difficulty}, {kind}, {status}")
+                     f"난이도 {t.difficulty}, {kind}, {status}, {score}")
     load = _load_by_day(tasks)
     day_lines = []
     for d in _days(today, deadline - timedelta(days=1)):
@@ -352,13 +377,30 @@ def _reprioritize(state, tasks, today) -> list[dict]:
     return changes
 
 
+def _review_hours(h: float) -> float:
+    """Half of the original, rounded to 0.25h, at least MIN_REVIEW, at most the original."""
+    return min(h, max(MIN_REVIEW, round(h / 2 * 4) / 4))
+
+
+def _add_review(state, task, today, deadline, daily) -> list[dict]:
+    hours = _review_hours(_hours(task))
+    load = _load_by_day(plan_tasks(state))
+    for d in _study_days(today, deadline):
+        if load.get(d.isoformat(), 0.0) + hours <= daily + EPS:
+            new = models.add_task(state, REVIEW_PREFIX + lesson_key(task.title), d,
+                                  task.difficulty, goal_id=task.goal_id, kind="normal")
+            new.hours, new.evidence = hours, task.evidence
+            return [{"id": new.id, "before": None, "after": _snapshot(new)}]
+    raise _NoRoom(f"'{task.title}'의 보충 복습({hours:g}시간)을 넣을 빈 날이 없습니다.")
+
+
 class _NoRoom(Exception):
     pass
 
 
 def _apply(state: State, action: Action, today: date) -> tuple[list[dict], list[str]]:
     """Apply in place. Returns (changes, problems); on problems the state is restored."""
-    if action.kind not in ACTIONS:
+    if action.kind not in ALL_ACTIONS:
         raise PlannerError(f"허용되지 않은 행동입니다: {action.kind!r}")
     if action.kind in ("ask", "no_action"):
         return [], []
@@ -371,7 +413,8 @@ def _apply(state: State, action: Action, today: date) -> tuple[list[dict], list[
         if action.kind == "reprioritize":
             changes = _reprioritize(state, [by_id[i] for i in targets], today)
         else:
-            step = _carry_over if action.kind == "carry_over" else _split
+            step = {"carry_over": _carry_over, "split": _split,
+                    "add_review": _add_review}[action.kind]
             for i in targets:
                 changes += step(state, by_id[i], today, deadline, daily)
         problems = _violations(state, today)
@@ -407,7 +450,7 @@ def run_agent(state: State, today: date, complete=None) -> dict:
     except (PlannerError, ValueError) as e:
         changes, problems = [], [str(e)]
     kind, targets, reason, question = action.kind, list(action.targets), action.reason, action.question
-    if action.kind in ("carry_over", "split", "reprioritize") and not changes:
+    if action.kind in CHANGING and not changes:
         proposed = {"action": action.kind, "targets": targets, "reason": action.reason}
         reason = (f"{ACTION_LABELS[action.kind]}({action.kind})을 적용하면 일정 제약을 어겨 "
                   f"되돌렸습니다: {'; '.join(problems)} (원래 이유: {action.reason})")

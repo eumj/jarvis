@@ -30,6 +30,8 @@ class Task:
     hours: float | None = None      # planned study hours (Project 2)
     evidence: str = ""              # sentence from the scope document
     completed_on: str | None = None  # ISO date set by complete_task
+    quiz_score: float | None = None  # latest quiz score 0-1 (study materials)
+    quiz_attempts: int = 0
 
 
 @dataclass
@@ -46,6 +48,7 @@ class State:
     # Project 2: {"deadline": ISO date, "daily_hours": number, "goal_id": int?}
     study: dict = field(default_factory=dict)
     decisions: list[dict] = field(default_factory=list)   # agent decision log
+    lessons: dict = field(default_factory=dict)           # lesson_key -> asdict(Lesson)
 
     def new_id(self) -> int:
         n = self.next_id
@@ -148,3 +151,18 @@ def complete_task(state: State, task_id: int, today: date) -> dict:
     new_level = level_for_xp(state.xp)
     return {"xp": gained, "bonus_points": bonus, "streak": state.streak,
             "level": new_level, "leveled_up": new_level > old_level}
+
+
+def record_quiz(state: State, task_id: int, result: dict, today: date) -> dict:
+    """Store a graded quiz on its task. A pass completes an open task with the
+    usual rewards; a done task only gets its score updated (L6)."""
+    task = next((t for t in state.tasks if t.id == task_id), None)
+    if task is None:
+        raise KeyError(f"{task_id}번 항목이 없습니다.")
+    if task.kind == "review":
+        raise ValueError("복습 항목에는 확인 문제가 없습니다.")
+    passed = bool(result["passed"])
+    reward = complete_task(state, task_id, today) if passed and not task.done else None
+    task.quiz_score = float(result["score"])
+    task.quiz_attempts += 1
+    return {"passed": passed, "score": task.quiz_score, "reward": reward}

@@ -26,8 +26,9 @@
       <ul>
         {% for t in items %}
         <li class="{{ 'done' if t.done }}">
-          <span class="t">{{ t.title }}
+          <span class="t"><a class="topic" href="{{ url_for('study', task_id=t.id) }}">{{ t.title }}</a>
             {% if t.kind == 'review' %}<span class="badge review">복습</span>{% endif %}
+            {% if t.quiz_score is not none %}<span class="badge {{ 'ok' if t.quiz_score >= 0.6 else 'warn' }}">퀴즈 {{ (t.quiz_score * 100)|round|int }}%</span>{% endif %}
             {% if not t.done and t.due < today %}<span class="badge bad">밀림</span>{% endif %}
           </span>
           <span class="muted">{{ '%g' % (t.hours or 0) }}시간</span>

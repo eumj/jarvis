@@ -19,6 +19,7 @@ from pathlib import Path
 from flask import Flask, flash, redirect, render_template, request, url_for
 from werkzeug.exceptions import HTTPException
 
+from jarvis import lesson as lessons
 from jarvis import models, sprites
 from jarvis.agent import ACTION_LABELS, plan_tasks, run_agent
 from jarvis.planner import PlannerError, openrouter_complete
@@ -111,6 +112,7 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
                                    has_draft=False, has_plan=False), 200   # a guidance page, not a crash
         save_draft({"deadline": deadline.isoformat(), "daily_hours": daily,
                     "title": text.strip().splitlines()[0][:40],
+                    "source": text[:lessons.MAX_SOURCE_CHARS],
                     "topics": [asdict(t) for t in topics]})
         return redirect(url_for("topics"))
 
@@ -192,7 +194,8 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
             task.hours = s.hours
             task.evidence = "" if review else topic.evidence
         state.study = {"deadline": deadline.isoformat(), "daily_hours": daily,
-                       "goal_id": goal.id}
+                       "goal_id": goal.id,
+                       "source": draft.get("source", "")[:lessons.MAX_SOURCE_CHARS]}
         save_state(state)
         draft_path.unlink(missing_ok=True)
         flash(f"일정을 만들었습니다: 주제 {len(chosen)}개, 항목 {len(slots)}개.", "ok")
@@ -256,6 +259,84 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         titles = {t.id: t.title for t in state.tasks}
         return render_template("log.html", decisions=list(reversed(state.decisions)),
                                titles=titles)
+
+    # --- study materials and quiz (REQUIREMENTS L1-L9) ---
+    def find_task(state, task_id):
+        return next((t for t in state.tasks if t.id == task_id), None)
+
+    def render_study(state, task, result=None):
+        today = today_fn()
+        key = lessons.lesson_key(task.title)
+        topics = []
+        if task.kind == "review":           # a review day points back to every topic
+            seen = set()
+            for t in sorted(plan_tasks(state), key=lambda t: (t.due, t.id)):
+                k = lessons.lesson_key(t.title)
+                if t.kind != "review" and k not in seen:
+                    seen.add(k)
+                    topics.append({"id": t.id, "key": k, "has_lesson": k in state.lessons,
+                                   "score": t.quiz_score})
+        return render_template(
+            "study.html", task=task, key=key, lesson=state.lessons.get(key),
+            topics=topics, result=result, today=today.isoformat(),
+            pass_pct=round(lessons.PASS_SCORE * 100))
+
+    @app.get("/study/<int:task_id>")
+    def study(task_id):
+        state = load_state()
+        task = find_task(state, task_id)
+        if task is None:
+            flash(f"{task_id}번 항목이 없습니다.", "error")
+            return redirect(url_for("plan"))
+        return render_study(state, task)
+
+    @app.post("/study/<int:task_id>/generate")
+    def study_generate(task_id):
+        state = load_state()
+        task = find_task(state, task_id)
+        if task is None:
+            flash(f"{task_id}번 항목이 없습니다.", "error")
+            return redirect(url_for("plan"))
+        if task.kind == "review":
+            flash("복습 항목은 따로 자료를 만들지 않습니다. 아래 주제별 자료로 복습하세요.", "error")
+            return redirect(url_for("study", task_id=task_id))
+        key = lessons.lesson_key(task.title)
+        if key in state.lessons and request.form.get("force") != "1":
+            return redirect(url_for("study", task_id=task_id))
+        try:
+            les = lessons.generate_lesson(key, task.evidence, (state.study or {}).get("source", ""),
+                                          llm)
+        except PlannerError as e:
+            flash(f"공부 자료를 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요. (생성 실패: {e})", "error")
+            return redirect(url_for("study", task_id=task_id))
+        state.lessons[key] = asdict(les)
+        save_state(state)
+        flash("공부 자료를 만들었습니다. 읽고 아래 확인 문제를 풀어 보세요.", "ok")
+        return redirect(url_for("study", task_id=task_id))
+
+    @app.post("/study/<int:task_id>/quiz")
+    def study_quiz(task_id):
+        state = load_state()
+        task = find_task(state, task_id)
+        if task is None:
+            flash(f"{task_id}번 항목이 없습니다.", "error")
+            return redirect(url_for("plan"))
+        saved = state.lessons.get(lessons.lesson_key(task.title))
+        if task.kind == "review" or saved is None:
+            flash("먼저 공부 자료를 만든 뒤 확인 문제를 풀 수 있습니다.", "error")
+            return redirect(url_for("study", task_id=task_id))
+        les = lessons.lesson_from_dict(saved)
+        answers = []
+        for i in range(len(les.quiz)):
+            v = request.form.get(f"q{i}", "")
+            answers.append(int(v) if v.isdigit() and int(v) < lessons.CHOICES else None)
+        result = lessons.grade(les, answers)
+        was_done = task.done
+        r = models.record_quiz(state, task_id, result, today_fn())
+        save_state(state)
+        result["reward"] = r["reward"]
+        result["was_done"] = was_done
+        return render_study(state, task, result)
 
     # --- 7. closet: loot box and dress-up (never touches the plan or XP) ---
     @app.get("/closet")

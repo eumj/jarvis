@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}공부 · {{ key }}{% endblock %}
+{% block content %}
+<style>
+  .lesson h2 { margin-top:0; }
+  .objectives { margin:0; padding-left:20px; }
+  .objectives li { margin:2px 0; }
+  .summary { white-space:pre-wrap; font-size:15px; line-height:1.7; margin:0; }
+  pre.example { background:#f4f6fa; border:1px solid var(--line); border-radius:8px; padding:12px 14px;
+                white-space:pre-wrap; font-size:13px; margin:0; overflow-x:auto; }
+  .kw { display:inline-block; font-size:13px; padding:2px 10px; border-radius:999px; background:#eef1f6;
+        margin:2px 4px 2px 0; }
+  .q { padding:14px 0; border-bottom:1px solid var(--line); }
+  .q:last-of-type { border-bottom:0; }
+  .q p { margin:0 0 8px; font-weight:600; }
+  .q label { display:flex; gap:8px; align-items:center; font-weight:400; margin:4px 0; cursor:pointer; }
+  .q label.answer { color:var(--ok); font-weight:600; }
+  .q label.wrong { color:var(--bad); text-decoration:line-through; }
+  .q .explain { font-size:14px; background:var(--bg); border-radius:6px; padding:8px 10px; margin-top:6px; }
+  .score { font-size:28px; font-weight:700; }
+  .meta { color:var(--muted); font-size:14px; }
+  .evidence-box { font-size:13px; color:var(--muted); border-left:3px solid var(--line); padding-left:10px; margin:8px 0 0; }
+</style>
+
+<p class="sub" style="margin-bottom:4px"><a href="{{ url_for('plan') }}">← 일정으로</a></p>
+<h1>{{ task.title }}</h1>
+<p class="meta">{{ task.due }} · {{ '%g' % (task.hours or 0) }}시간
+  {% if task.done %}· <span class="badge ok">완료 {{ task.completed_on or '' }}</span>{% endif %}
+  {% if task.quiz_score is not none %}· 최근 퀴즈 {{ (task.quiz_score * 100)|round|int }}% ({{ task.quiz_attempts }}회 응시){% endif %}
+</p>
+{% if task.evidence %}<p class="evidence-box">범위 문서 근거: {{ task.evidence }}</p>{% endif %}
+
+{% if task.kind == 'review' %}
+  <div class="card" style="margin-top:16px">
+    <h2 style="margin-top:0">복습일</h2>
+    <p class="muted">앞에서 공부한 주제의 자료를 다시 읽고 확인 문제를 다시 풀어 보세요.</p>
+    <ul>
+      {% for t in topics %}
+      <li><a href="{{ url_for('study', task_id=t.id) }}">{{ t.key }}</a>
+        {% if not t.has_lesson %}<span class="muted">(자료 아직 없음)</span>{% endif %}
+        {% if t.score is not none %}<span class="badge">퀴즈 {{ (t.score * 100)|round|int }}%</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+
+{% elif not lesson %}
+  <div class="card" style="margin-top:16px">
+    <h2 style="margin-top:0">공부 자료가 아직 없습니다</h2>
+    <p class="muted">에이전트가 범위 문서를 바탕으로 <b>{{ key }}</b>의 학습 목표, 핵심 설명, 예제, 확인 문제를 만듭니다. 20~40초쯤 걸립니다.</p>
+    <form method="post" action="{{ url_for('study_generate', task_id=task.id) }}">
+      <button type="submit">공부 자료 만들기</button>
+    </form>
+  </div>
+
+{% else %}
+  {% if result %}
+  <div class="card" style="margin-top:16px; border-color:{{ 'var(--ok)' if result.passed else 'var(--warn)' }}">
+    <div class="score">{{ result.correct }}/{{ result.total }} · {{ (result.score * 100)|round|int }}%</div>
+    {% if result.passed and result.reward %}
+      <p class="msg ok" style="margin:8px 0 0">통과! 항목을 완료했습니다. +{{ result.reward.xp }} XP{% if result.reward.bonus_points %}, 보너스 +{{ result.reward.bonus_points }}P{% endif %}, 연속 {{ result.reward.streak }}일{% if result.reward.leveled_up %}, 레벨 {{ result.reward.level }} 달성{% endif %}</p>
+    {% elif result.passed %}
+      <p class="msg ok" style="margin:8px 0 0">통과했습니다. 이미 완료한 항목이라 점수만 갱신했습니다.</p>
+    {% else %}
+      <p class="msg error" style="margin:8px 0 0">{{ pass_pct }}% 이상이면 통과입니다. 해설을 읽고 다시 풀어 보세요. 재조정을 실행하면 에이전트가 이 점수를 보고 보충 복습을 잡을 수 있습니다.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <div class="card lesson" style="margin-top:16px">
+    <h2>학습 목표</h2>
+    <ul class="objectives">{% for o in lesson.objectives %}<li>{{ o }}</li>{% endfor %}</ul>
+  </div>
+  <div class="card lesson">
+    <h2>핵심 설명</h2>
+    <p class="summary">{{ lesson.summary }}</p>
+  </div>
+  <div class="card lesson">
+    <h2>예제</h2>
+    <pre class="example">{{ lesson.example }}</pre>
+  </div>
+  {% if lesson.keywords %}
+  <div class="card lesson">
+    <h2>더 찾아볼 검색어</h2>
+    {% for k in lesson.keywords %}<span class="kw">{{ k }}</span>{% endfor %}
+  </div>
+  {% endif %}
+
+  <div class="card lesson">
+    <h2>확인 문제 {% if result %}결과{% endif %}</h2>
+    {% if result %}
+      {% for q in lesson.quiz %}{% set r = result.results[loop.index0] %}
+      <div class="q">
+        <p>{{ loop.index }}. {{ q.q }} {% if r.correct %}<span class="badge ok">정답</span>{% else %}<span class="badge bad">오답</span>{% endif %}</p>
+        {% for c in q.choices %}
+          <label class="{{ 'answer' if loop.index0 == r.answer else ('wrong' if loop.index0 == r.chosen else '') }}">
+            {{ '●' if loop.index0 == r.chosen else '○' }} {{ c }}</label>
+        {% endfor %}
+        {% if r.chosen is none %}<div class="muted" style="font-size:13px">답을 고르지 않았습니다.</div>{% endif %}
+        <div class="explain">{{ r.explain }}</div>
+      </div>
+      {% endfor %}
+      <p style="margin-top:12px"><a class="btn ghost" href="{{ url_for('study', task_id=task.id) }}">다시 풀기</a>
+        <a class="btn ghost" href="{{ url_for('plan') }}">일정으로</a></p>
+    {% else %}
+      <form method="post" action="{{ url_for('study_quiz', task_id=task.id) }}">
+        {% for q in lesson.quiz %}{% set qi = loop.index0 %}
+        <div class="q">
+          <p>{{ loop.index }}. {{ q.q }}</p>
+          {% for c in q.choices %}
+            <label><input type="radio" name="q{{ qi }}" value="{{ loop.index0 }}"> {{ c }}</label>
+          {% endfor %}
+        </div>
+        {% endfor %}
+        <button type="submit">제출하고 채점하기</button>
+        <span class="muted" style="font-size:13px">{{ pass_pct }}% 이상이면 항목이 완료됩니다.</span>
+      </form>
+    {% endif %}
+  </div>
+
+  <form method="post" action="{{ url_for('study_generate', task_id=task.id) }}"
+        onsubmit="return confirm('자료와 문제를 새로 만듭니다. 계속할까요?')">
+    <input type="hidden" name="force" value="1">
+    <button class="ghost small" type="submit">자료 다시 만들기</button>
+  </form>
+{% endif %}
+{% endblock %}
