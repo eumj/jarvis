@@ -44,6 +44,10 @@
   {% else %}
   <p class="muted" style="font-size:13px; margin:0">바뀐 항목 없음</p>
   {% endif %}
+  {% if d.over_days %}
+  <p class="muted" style="font-size:13px; margin:.4em 0 0">결정 뒤 권장 시간을 넘는 날:
+    {% for o in d.over_days %}{{ o.date }} {{ '%g' % o.hours }}시간(넘는 시간 {{ '%g' % o.over }}){% if not loop.last %}, {% endif %}{% endfor %}</p>
+  {% endif %}
 </div>
 {% endfor %}
 {% endblock %}

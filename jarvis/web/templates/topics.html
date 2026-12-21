@@ -2,8 +2,8 @@
 {% block title %}주제 확인{% endblock %}
 {% block content %}
 <h1>주제 확인</h1>
-<p class="sub">마감 {{ draft.deadline }} · 하루 {{ '%g' % draft.daily_hours }}시간 · 공부일 {{ study_day_count }}일
-  (공부 가능 {{ '%g' % capacity }}시간, 지금 입력된 합계 {{ '%g' % known_hours }}시간).
+<p class="sub">마감 {{ draft.deadline }} · 하루 권장 {{ '%g' % draft.daily_hours }}시간 · 공부일 {{ study_day_count }}일
+  (권장 시간으로 {{ '%g' % capacity }}시간, 지금 입력된 합계 {{ '%g' % known_hours }}시간{% if known_hours > capacity and study_day_count %}. 넘는 만큼 공부일마다 고르게 더 배치됩니다{% endif %}).
   제목과 시간을 고치거나 삭제한 뒤 확정하세요. 확정해야 일정이 만들어집니다.</p>
 
 {% for e in errors %}<div class="msg error">{{ e }}</div>{% endfor %}

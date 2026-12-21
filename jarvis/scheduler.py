@@ -12,6 +12,8 @@ from jarvis.scope import Topic
 
 EPS = 1e-9
 REVIEW_TITLE = "전체 복습"
+MAX_DAY_HOURS = 24        # the one hard limit per day; daily_hours is only a recommendation
+HOURS_STEP = 0.25         # how far an over-the-recommendation level goes up at a time
 
 
 @dataclass
@@ -60,35 +62,72 @@ def used_hours(tasks, today: date) -> dict[date, float]:
     return dict(used)
 
 
+def _room(days, height, used) -> float:
+    return sum(max(0.0, height - used.get(d, 0.0)) for d in days)
+
+
+def level(topic_hours: float, days: list[date], daily_hours: float,
+          used: dict[date, float] | None = None) -> float:
+    """How high the study days must be filled for topic_hours to fit (H2).
+
+    The recommendation itself if the hours fit under it; otherwise the lowest
+    daily_hours + k * HOURS_STEP (k >= 1) that holds them. No study day, or more
+    than MAX_DAY_HOURS a day needed: Infeasible (shortfall counted against 24h).
+    """
+    used = used or {}
+    if not days:
+        raise Infeasible(round(topic_hours, 2),
+                         "마감일이 너무 가까워 공부할 날이 없습니다. 마감일을 늦추세요.")
+    if _room(days, daily_hours, used) >= topic_hours - EPS:
+        return daily_hours
+    cap = _room(days, MAX_DAY_HOURS, used)
+    if cap < topic_hours - EPS:
+        raise Infeasible(round(topic_hours - cap, 2),
+                         f"하루 {MAX_DAY_HOURS}시간을 모두 써도 공부 시간이 "
+                         f"{round(topic_hours - cap, 2):g}시간 부족합니다. "
+                         "주제를 줄이거나 마감일을 늦추세요.")
+    k = 1
+    while _room(days, daily_hours + k * HOURS_STEP, used) < topic_hours - EPS:
+        k += 1
+    return min(daily_hours + k * HOURS_STEP, float(MAX_DAY_HOURS))
+
+
+def over_days(load: dict, daily_hours: float) -> dict:
+    """{day: hours over the recommendation} for the days over it, keys as given."""
+    return {k: h - daily_hours for k, h in load.items() if h > daily_hours + EPS}
+
+
 def build_schedule(topics: list[Topic], today: date, deadline: date,
                    daily_hours: float, used: dict[date, float] | None = None) -> list[Slot]:
     """Place every topic's hours on study days, then add the review day.
 
-    `used` holds the hours other plans already take per day (M3): only what is
-    left of daily_hours is filled, and the review slot gets what is left on the
-    day before the deadline. Without `used` every day is free.
+    daily_hours is a recommendation (H2): if the topics fit under it they are
+    packed as before, earliest day first; otherwise every study day is raised to
+    the same level() and packed the same way. `used` holds the hours other plans
+    already take per day (M3). The review slot gets what is left of the
+    recommendation on the day before the deadline, at least min(1, daily) (H3).
 
-    Raises Infeasible if the topics need more hours than the study days hold,
-    and ValueError if a topic has no hours yet (it still needs checking).
+    Raises Infeasible with no study day or past 24h a day, and ValueError if a
+    topic has no hours yet (it still needs checking).
     """
     validate_inputs(deadline, daily_hours, today)
     if any(t.hours is None or t.hours <= 0 for t in topics):
         raise ValueError("공부 시간이 정해지지 않은 주제가 있습니다 (확인 필요).")
     used = used or {}
     days = study_days(today, deadline)
-    rooms = [max(0.0, daily_hours - used.get(d, 0.0)) for d in days]
     total = sum(t.hours for t in topics)
-    capacity = sum(rooms)
-    if total > capacity + EPS:
-        raise Infeasible(round(total - capacity, 2))
+    height = level(total, days, daily_hours, used)
+    rooms = [max(0.0, height - used.get(d, 0.0)) for d in days]
     review_day = deadline - timedelta(days=1)
     if review_day < today:
         raise Infeasible(round(total, 2),
                          "마감일이 오늘이라 복습일을 둘 수 없습니다. 마감일을 늦추세요.")
-    review_hours = round(daily_hours - used.get(review_day, 0.0), 4)
-    if review_hours <= EPS:
-        raise Infeasible(0.0, f"복습일({review_day})에 다른 일정이 하루 시간을 모두 써서 "
-                              "복습 시간이 없습니다. 마감일을 바꾸거나 하루 공부 시간을 늘리세요.")
+    left_on_review = daily_hours - used.get(review_day, 0.0)
+    review_hours = round(left_on_review if left_on_review >= 1 - EPS else min(1.0, daily_hours), 4)
+    if used.get(review_day, 0.0) + review_hours > MAX_DAY_HOURS + EPS:
+        raise Infeasible(round(review_hours, 2),
+                         f"복습일({review_day})에 이미 하루 {MAX_DAY_HOURS}시간 가까이 잡혀 있어 "
+                         "복습 시간을 넣을 수 없습니다. 마감일을 바꾸세요.")
 
     slots: list[Slot] = []
     day_i, room = 0, rooms[0] if rooms else 0.0
@@ -109,7 +148,7 @@ def build_schedule(topics: list[Topic], today: date, deadline: date,
         for k, (d, h) in enumerate(parts, 1):
             title = t.title if n == 1 else f"{t.title} ({k}/{n})"
             slots.append(Slot(days[d], title, h, "study", i))
-    review = daily_hours if not used.get(review_day) else review_hours
+    review = daily_hours if not used.get(review_day) and daily_hours >= 1 else review_hours
     slots.append(Slot(review_day, REVIEW_TITLE, review, "review", None))
     return slots
 
@@ -125,8 +164,8 @@ def check_schedule(slots: list[Slot], deadline: date, daily_hours: float) -> lis
         if s.day >= deadline:
             problems.append(f"'{s.title}'이(가) 마감일 당일 또는 이후({s.day})에 있습니다.")
     for d, h in sorted(per_day.items()):
-        if h > daily_hours + EPS:
-            problems.append(f"{d}의 공부 시간 {h:g}시간이 하루 가능 시간 {daily_hours:g}시간을 넘습니다.")
+        if h > MAX_DAY_HOURS + EPS:     # daily_hours is a recommendation (H2); 24h is not
+            problems.append(f"{d}의 공부 시간 {h:g}시간이 하루 {MAX_DAY_HOURS}시간을 넘습니다.")
     if not any(s.kind == "review" and s.day < deadline for s in slots):
         problems.append("마감일 전에 복습일이 없습니다.")
     return problems

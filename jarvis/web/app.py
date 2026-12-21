@@ -21,7 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from jarvis import lesson as lessons
 from jarvis import models, sprites
-from jarvis.agent import ACTION_LABELS, plain_reason, plan_tasks, run_agent
+from jarvis.agent import ACTION_LABELS, over_day_rows, plain_reason, plan_tasks, run_agent
 from jarvis.planner import PlannerError, openrouter_complete
 from jarvis.rewards import (BOX_COST, GRADE_WEIGHTS, GRADES, ITEM_POOL, SLOTS,
                             InsufficientPoints, level_for_xp, xp_for_level)
@@ -174,24 +174,15 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         daily = float(draft["daily_hours"])
         state = load_state()
         existing = list(models.plans(state))
-        # M3/M4: plans share one daily budget; the new plan only gets what the
-        # unfinished tasks of the other plans leave free
+        # M3: plans share one recommended daily time; the new plan first goes into
+        # what the unfinished tasks of the other plans leave free. H2/H4: past the
+        # recommendation it is still made (evenly higher days), only 24h a day or no
+        # study day stops it. A lower recommendation than existing days is accepted.
         used = used_hours(state.tasks, today) if existing else {}
-        too_full = sorted((d, h) for d, h in used.items() if h > daily + 1e-9)
-        if too_full:
-            d, h = too_full[0]
-            return render_topics(draft, rows, [
-                f"{d}에 이미 다른 일정이 {h:g}시간 잡혀 있어 하루 공부 시간을 {daily:g}시간으로 "
-                f"줄일 수 없습니다. 하루 공부 시간을 {h:g}시간 이상으로 입력하세요."], 400)
         try:
             slots = build_schedule(chosen, today, deadline, daily, used=used)
         except Infeasible as e:
-            msg = (f"공부 가능 시간이 {e.shortfall:g}시간 부족합니다"
-                   f"{' (다른 일정이 쓰는 시간을 뺀 남는 시간 기준)' if used else ''}. "
-                   "주제를 삭제하거나 시간을 줄이거나, 마감일을 늦춰 다시 입력하세요.")
-            if str(e) and "복습일" in str(e):
-                msg = str(e) if not e.shortfall else f"{e} (부족한 시간 {e.shortfall:g}시간)"
-            return render_topics(draft, rows, [msg], 400)
+            return render_topics(draft, rows, [str(e)], 400)
         except ValueError as e:
             return render_topics(draft, rows, [str(e)], 400)
 
@@ -213,6 +204,10 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         save_state(state)
         draft_path.unlink(missing_ok=True)
         more = f" 진행 중인 일정 {len(state.plans)}개." if len(state.plans) > 1 else ""
+        over = over_day_rows(state, today)            # H5: say how far past the recommendation
+        if over:
+            more += (f" 권장 시간보다 많은 날 {len(over)}일"
+                     f"(최대 +{max(o['over'] for o in over):g}시간)이 있습니다.")
         flash(f"일정을 만들었습니다: 주제 {len(chosen)}개, 항목 {len(slots)}개.{more}", "ok")
         return redirect(url_for("plan"))
 
@@ -265,11 +260,12 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         for t in all_tasks:
             if not t.done:
                 load[t.due] = load.get(t.due, 0) + (t.hours or 0)
+        over = {o["date"]: o["over"] for o in over_day_rows(state, today)}   # H5
         return render_template(
             "plan.html", state=state, days=days, today=today.isoformat(), daily=daily,
             level=level, xp_next=hi, xp_in=state.xp - lo,
             last=last, has_plan=bool(all_tasks), plans=summaries, chosen=chosen,
-            label=label, color=color, many=len(ps) > 1, load=load,
+            label=label, color=color, many=len(ps) > 1, load=load, over=over,
             done_count=sum(t.done for t in tasks), total=len(tasks))
 
     # --- 4. done check ---

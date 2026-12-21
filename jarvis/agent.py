@@ -12,10 +12,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from jarvis import models
+from jarvis import models, scheduler
 from jarvis.lesson import PASS_SCORE, REVIEW_PREFIX, lesson_key
 from jarvis.models import State, Task
 from jarvis.planner import PlannerError, openrouter_complete
+from jarvis.scheduler import HOURS_STEP, MAX_DAY_HOURS
 
 ACTIONS = ("carry_over", "split", "reprioritize", "ask", "no_action")
 STUDY_ACTIONS = ("add_review",)          # study-materials extension (REQUIREMENTS L7)
@@ -34,7 +35,7 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 오늘: {today}
 일정과 마감일 (마감일 당일에는 그 일정의 공부 항목을 둘 수 없고, 마감 전날은 그 일정의 복습일입니다):
 {plans}
-하루 공부 가능 시간: {daily}시간 (모든 일정이 함께 나눠 씁니다)
+하루 권장 공부 시간: {daily}시간 (모든 일정이 함께 나눠 씁니다)
 
 관찰:
 {observation}
@@ -42,7 +43,7 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 항목 목록 (id, 제목, 날짜, 시간, 난이도, 종류, 상태, 확인 문제 점수):
 {tasks}
 
-오늘부터 마감 전날까지 날짜별 배정 시간 / 남는 시간:
+오늘부터 마감 전날까지 날짜별 배정 시간 / 권장 시간까지 남는 시간:
 {days}
 
 고를 수 있는 행동:
@@ -58,13 +59,16 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 - 완료한 항목과 복습 항목은 targets에 넣지 마세요. 복습일은 마감 전날로 고정입니다.
 - 항목은 자기 일정의 마감일 전에만 옮길 수 있습니다. 다른 일정의 남는 시간이 자기 마감일 뒤에만 있으면 쓸 수 없습니다.
 - 관찰의 carry_fits와 review_fits는 프로그램이 날짜별 남는 시간으로 계산한 값이니 그대로 따르세요.
-  carry_over의 targets는 carry_fits에 있는 id만 됩니다. 밀린 항목이 carry_fits에 없으면 통째로 옮길 날이 없다는 뜻이니 split(나눠 넣을 시간이 있을 때)이나 ask를 고르세요.
-  split의 targets는 split_fits(자기 마감일 전의 남는 시간에 나눠 넣을 수 있는 밀린 항목)에 있는 id만 됩니다. 밀린 항목이 carry_fits에도 split_fits에도 없으면 ask를 고르세요.
-  add_review의 targets는 review_fits에 있는 id만 됩니다. weak가 있는데 review_fits가 비어 있으면 ask를 고르세요.
+  carry_fits는 권장 시간 안에서 통째로 옮길 수 있는 밀린 항목, split_fits는 권장 시간 안에서 자기 마감일 전에 나눠 넣을 수 있는 밀린 항목입니다. 여기에 있으면 그대로 carry_over나 split을 고르세요.
+  밀린 항목이 carry_fits에도 split_fits에도 없으면 관찰의 over_needed와 over_fits를 보세요. over_needed의 over는 그 항목을 자기 마감일 전의 가장 덜 찬 날로 통째로 옮길 때 하루 권장 시간을 몇 시간 넘게 되는지이고,
+  over_fits는 그 값이 하루 권장 시간의 절반보다 작다고 프로그램이 계산한 항목 id입니다. over_fits에 있으면 carry_over나 split을 골라도 됩니다(프로그램이 권장 시간을 조금 넘겨 덜 찬 날에 넣습니다).
+  밀린 항목이 carry_fits, split_fits, over_fits 어디에도 없으면 권장 시간을 절반 이상 넘겨야 하는 무리한 일정이니 반드시 ask로 범위 축소나 마감 연장을 물으세요. 자기 마감일 뒤의 여유 시간은 쓸 수 없습니다.
+- 관찰의 needs_decision은 프로그램이 계산한, 학생이 정해야 하는 항목 목록입니다(why에 이유). needs_decision이 비어 있지 않으면 다른 행동 대신 ask를 고르고, question에서 그 항목들을 어떻게 할지(범위 축소, 마감 연장, 하루 시간 늘리기 등) 물으세요.
+  add_review의 targets는 review_fits에 있는 id만 됩니다. 보충 복습은 권장 시간을 넘겨 넣지 않으니, weak가 있는데 review_fits가 비어 있으면 add_review가 아니라 반드시 ask를 고르세요.
 - targets는 최대 {max_changes}개의 항목 id입니다. ask와 no_action은 빈 배열이어도 됩니다.
 - 날짜와 시간은 정하지 마세요. 프로그램이 계산합니다.
 - reason에는 관찰한 숫자를 근거로 이유를 한두 문장의 한국어로 쓰세요. reason과 question은 학생에게 그대로 보여 줍니다.
-  관찰의 키 이름(overdue, capacity_left, weak, carry_fits, split_fits, review_fits 등)이나 행동 이름(carry_over, split 등) 같은 영어 변수 이름은 쓰지 마세요.
+  관찰의 키 이름(overdue, capacity_left, weak, carry_fits, split_fits, review_fits, over_needed, over_fits, needs_decision 등)이나 행동 이름(carry_over, split 등) 같은 영어 변수 이름은 쓰지 마세요.
   "밀린 항목", "여유 시간", "확인 문제 점수가 낮은 항목", "이월", "쪼개기", "보충 복습"처럼 쉬운 말로 쓰고, 항목은 id 번호 대신 제목으로 부르세요.
 - JSON 객체 하나만 출력하세요. 설명이나 코드블록은 쓰지 마세요.
 형식: {{"action": "...", "targets": [id, ...], "reason": "...", "question": "ask일 때만"}}"""
@@ -77,6 +81,8 @@ PLAIN_WORDS = {
     "completion_rate": "완료율", "capacity_left": "여유 시간", "shortfall": "부족한 시간",
     "carry_fits": "통째로 옮길 수 있는 항목", "review_fits": "보충 복습을 넣을 수 있는 항목",
     "split_fits": "나눠 넣을 수 있는 항목", "open_hours": "남은 공부 시간",
+    "over_needed": "권장 시간을 넘는 시간", "over_days": "권장 시간을 넘는 날",
+    "over_fits": "권장 시간을 조금 넘겨 옮길 수 있는 항목", "needs_decision": "정해야 할 항목",
     "weak": "확인 문제 점수가 낮은 항목", "quiz_score": "확인 문제 점수",
     "targets": "대상", **ACTION_LABELS,
 }
@@ -188,7 +194,7 @@ def observe(state: State, today: date) -> dict:
                if date.fromisoformat(t.due) < today]
     remaining_hours = sum(_hours(t) for t in open_tasks)
     available = max(0, (deadline - today).days) * daily     # today .. deadline-1
-    return {
+    obs = {
         "today": today.isoformat(),
         "overdue": overdue,
         "overdue_titles": [t.title for t in sorted(open_tasks, key=lambda t: (t.due, t.id))
@@ -216,7 +222,24 @@ def observe(state: State, today: date) -> dict:
                         if _is_weak(t)
                         and _review_day(tasks, t, today, _deadline_of(state, t), daily)],
         "plans": _plan_summaries(state, today),
+        # days from today over the recommendation, and how far each overdue task that
+        # does not fit whole would push its least-loaded own study day over it (H7)
+        "over_days": over_day_rows(state, today),
+        "over_needed": _over_needed(state, tasks, open_tasks, overdue, today, daily),
     }
+    # ids from over_needed that go over by less than half the recommendation: code
+    # does the comparison so the LLM only has to follow the list (as with carry_fits)
+    obs["over_fits"] = [r["id"] for r in obs["over_needed"] if r["over"] < daily / 2 - EPS]
+    # what only the student can settle: overdue tasks that fit nowhere without going
+    # over by half the recommendation or more, and weak tasks with no room for a review
+    movable = set(obs["carry_fits"]) | set(obs["split_fits"]) | set(obs["over_fits"])
+    titles = {t.id: t.title for t in open_tasks}
+    obs["needs_decision"] = (
+        [{"id": i, "title": titles[i], "why": "권장 시간을 절반 이상 넘겨야 옮길 수 있음"}
+         for i in overdue if i not in movable]
+        + [{"id": w["id"], "title": w["title"], "why": "보충 복습을 넣을 시간이 없음"}
+           for w in obs["weak"] if w["id"] not in obs["review_fits"]])
+    return obs
 
 
 def _carry_day(tasks: list[Task], task: Task, today: date, deadline: date,
@@ -240,6 +263,52 @@ def _review_day(tasks: list[Task], task: Task, today: date, deadline: date,
         if load.get(d.isoformat(), 0.0) + hours <= daily + EPS:
             return d
     return None
+
+
+def _first_height(place, daily: float):
+    """Run place(height) at the recommendation, then 0.25h higher each time up to
+    24h, and return the first result that is not None (H6: lowest height wins)."""
+    heights, k = [], 0
+    while daily + k * HOURS_STEP < MAX_DAY_HOURS - EPS:
+        heights.append(daily + k * HOURS_STEP)
+        k += 1
+    for height in heights + [float(MAX_DAY_HOURS)]:
+        got = place(height)
+        if got is not None:
+            return got
+    return None
+
+
+def over_day_rows(state: State, today: date) -> list[dict]:
+    """Days from today whose unfinished tasks (all plans) pass the recommendation."""
+    if not models.plans(state):
+        return []
+    daily = float(state.study["daily_hours"])
+    load: dict[str, float] = defaultdict(float)
+    for t in plan_tasks(state):
+        if not t.done and t.due >= today.isoformat():
+            load[t.due] += _hours(t)
+    over = scheduler.over_days(dict(sorted(load.items())), daily)
+    return [{"date": d, "hours": round(load[d], 4), "over": round(h, 4)} for d, h in over.items()]
+
+
+def _over_needed(state, tasks, open_tasks, overdue, today, daily) -> list[dict]:
+    """Overdue tasks that fit whole on no study day within the recommendation, with
+    how far the least-loaded study day before their own deadline would go over."""
+    rows = []
+    for t in sorted(open_tasks, key=lambda t: (t.due, t.id)):
+        if t.id not in overdue:
+            continue
+        deadline = _deadline_of(state, t)
+        if _carry_day(tasks, t, today, deadline, daily):
+            continue
+        days = _study_days(today, deadline)
+        if not days:
+            continue
+        load = _load_by_day(tasks, skip={t.id})
+        least = min(load.get(d.isoformat(), 0.0) for d in days) + _hours(t)
+        rows.append({"id": t.id, "title": t.title, "over": round(least - daily, 4)})
+    return rows
 
 
 def _is_weak(t: Task) -> bool:
@@ -328,8 +397,13 @@ def build_prompt(obs: dict, state: State) -> str:
         score = "-" if t.quiz_score is None else f"{round(t.quiz_score * 100)}%"
         p = models.plan_of(state, t) if many else None
         title = f"[{p['title']}] {t.title}" if p else t.title
+        last = ""
+        if status == "밀림":         # where it may go: its own plan's study days only
+            last_day = _deadline_of(state, t) - timedelta(days=2)
+            last = (f", 옮길 수 있는 마지막 날 {last_day}" if last_day >= today
+                    else ", 마감 전에 옮길 수 있는 날 없음")
         lines.append(f"- {t.id}, {title}, {t.due}, {_hours(t):g}시간, "
-                     f"난이도 {t.difficulty}, {kind}, {status}, {score}")
+                     f"난이도 {t.difficulty}, {kind}, {status}, {score}{last}")
     summary = {p["goal_id"]: p for p in obs.get("plans") or []}
     plan_lines = []
     for p in ps:
@@ -350,7 +424,8 @@ def build_prompt(obs: dict, state: State) -> str:
         mark = ""
         if d in review_days:
             mark = f" ({review_days[d]} 복습일)" if many else " (복습일)"
-        day_lines.append(f"- {d}{mark}: {used:g}시간 / 남는 시간 {max(0.0, daily - used):g}시간")
+        left = f"남는 시간 {daily - used:g}시간" if used <= daily + EPS else f"권장보다 {used - daily:g}시간 많음"
+        day_lines.append(f"- {d}{mark}: {used:g}시간 / {left}")
     return PROMPT.format(
         today=today, plans="\n".join(plan_lines), daily=f"{daily:g}",
         observation=json.dumps(shown, ensure_ascii=False),
@@ -398,8 +473,8 @@ def _violations(state: State, today: date) -> list[str]:
         if t.hours is not None and t.hours <= 0:
             problems.append(f"'{t.title}'의 시간이 0 이하입니다.")
     for d, h in sorted(_load_by_day(tasks).items()):
-        if h > daily + EPS:
-            problems.append(f"{d}의 배정 시간 {h:g}시간이 하루 가능 시간 {daily:g}시간을 넘습니다.")
+        if h > MAX_DAY_HOURS + EPS:       # the recommendation may be passed (H6), 24h not
+            problems.append(f"{d}의 배정 시간 {h:g}시간이 하루 {MAX_DAY_HOURS}시간을 넘습니다.")
     for p in ps:
         deadline = date.fromisoformat(p["deadline"])
         mine = [t for t in tasks if models.plan_of(state, t) == p]
@@ -456,7 +531,7 @@ def _changes_since(state: State, before: dict[int, dict], first: list[int]) -> l
 
 
 def _carry_over(state, task, today, deadline, daily) -> list[dict]:
-    d = _carry_day(plan_tasks(state), task, today, deadline, daily)
+    d = _first_height(lambda h: _carry_day(plan_tasks(state), task, today, deadline, h), daily)
     if d is None:
         raise _NoRoom(f"'{task.title}'({_hours(task):g}시간)을 옮길 만큼 비어 있는 날이 없습니다.")
     before = {t.id: _snapshot(t) for t in plan_tasks(state)}
@@ -488,7 +563,8 @@ def _split_pieces(tasks, task, today, deadline, daily) -> list[tuple[date, float
 
 def _split(state, task, today, deadline, daily) -> list[dict]:
     total = _hours(task)
-    pieces = _split_pieces(plan_tasks(state), task, today, deadline, daily)
+    pieces = _first_height(
+        lambda h: _split_pieces(plan_tasks(state), task, today, deadline, h), daily)
     if pieces is None:
         raise _NoRoom(f"'{task.title}'({total:g}시간)을 나눠 넣을 빈 시간이 부족합니다.")
     n = len(pieces)
@@ -529,7 +605,7 @@ def _review_hours(h: float) -> float:
 
 def _add_review(state, task, today, deadline, daily) -> list[dict]:
     hours = _review_hours(_hours(task))
-    d = _review_day(plan_tasks(state), task, today, deadline, daily)
+    d = _first_height(lambda h: _review_day(plan_tasks(state), task, today, deadline, h), daily)
     if d is None:
         raise _NoRoom(f"'{task.title}'의 보충 복습({hours:g}시간)을 넣을 빈 날이 없습니다.")
     new = models.add_task(state, REVIEW_PREFIX + lesson_key(task.title), d,
@@ -611,5 +687,6 @@ def run_agent(state: State, today: date, complete=None) -> dict:
     }
     if proposed:
         decision["proposed"] = proposed
+    decision["over_days"] = over_day_rows(state, today)     # after the decision (H7)
     state.decisions.append(decision)
     return decision

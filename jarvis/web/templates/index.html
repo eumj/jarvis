@@ -6,7 +6,7 @@
 
 {% if error %}<div class="msg error">{{ error }}</div>{% endif %}
 {% if has_draft %}<div class="msg ok">확인하지 않은 주제 목록이 있습니다. <a href="{{ url_for('topics') }}">주제 확인으로 이동</a></div>{% endif %}
-{% if has_plan %}<p class="muted">진행 중인 일정이 있습니다. 새로 입력해 확정하면 기존 일정은 그대로 두고 새 일정이 추가되며, 기존 일정이 쓰고 남은 하루 시간에만 배치됩니다. <a href="{{ url_for('plan') }}">현재 일정 보기</a></p>{% endif %}
+{% if has_plan %}<p class="muted">진행 중인 일정이 있습니다. 새로 입력해 확정하면 기존 일정은 그대로 두고 새 일정이 추가되며, 기존 일정이 쓰고 남은 권장 시간에 먼저 배치됩니다(모자라면 권장 시간을 넘겨 고르게 배치). <a href="{{ url_for('plan') }}">현재 일정 보기</a></p>{% endif %}
 
 <form class="card" method="post" action="{{ url_for('scope') }}">
   <label for="text">범위 문서</label>
@@ -17,7 +17,7 @@
       <input id="deadline" type="date" name="deadline" value="{{ form.get('deadline', '') }}">
     </div>
     <div>
-      <label for="daily_hours">하루 공부 가능 시간 (시간)</label>
+      <label for="daily_hours">하루 권장 공부 시간 (시간, 넘더라도 일정은 만들어집니다)</label>
       <input id="daily_hours" type="number" name="daily_hours" step="0.5" min="0.5" value="{{ form.get('daily_hours', '') }}">
     </div>
   </div>

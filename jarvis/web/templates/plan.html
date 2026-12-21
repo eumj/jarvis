@@ -7,9 +7,9 @@
   <a class="btn" href="{{ url_for('index') }}">범위 입력하러 가기</a>
 {% else %}
   {% if many %}
-  <p class="sub">일정 {{ plans|length }}개가 하루 {{ '%g' % daily }}시간을 함께 씁니다 · 오늘 {{ today }}</p>
+  <p class="sub">일정 {{ plans|length }}개가 하루 권장 {{ '%g' % daily }}시간을 함께 씁니다 · 오늘 {{ today }}</p>
   {% else %}
-  <p class="sub">마감 {{ plans[0].deadline }} · 하루 {{ '%g' % daily }}시간 · 오늘 {{ today }}</p>
+  <p class="sub">마감 {{ plans[0].deadline }} · 하루 권장 {{ '%g' % daily }}시간 · 오늘 {{ today }}</p>
   {% endif %}
 
   <div class="card plans">
@@ -45,7 +45,8 @@
     {% for day, items in days.items() %}
     <div class="day {{ 'today' if day == today }}">
       <div class="date">{{ day }}{% if day == today %}<small>오늘</small>{% endif %}
-        {% if many and load.get(day) %}<small class="load">{{ '%g' % load[day] }}시간 배정 · 하루 {{ '%g' % daily }}시간</small>{% endif %}</div>
+        {% if load.get(day) %}<small class="load">{{ '%g' % load[day] }}시간 배정 · 권장 {{ '%g' % daily }}시간</small>{% endif %}
+        {% if over.get(day) %}<span class="badge warn over">권장 +{{ '%g' % over[day] }}시간</span>{% endif %}</div>
       <ul>
         {% for t in items %}
         <li class="{{ 'done' if t.done }}">
