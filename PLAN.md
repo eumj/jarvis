@@ -336,3 +336,56 @@ def check_schedule(slots, deadline, daily_hours) -> list[str]   # 하루 합계�
 - 24시간 상한은 남긴다: 넘는 날 표시만 있으면 물리적으로 불가능한 일정도 만들어진다.
 - 에이전트가 넘길 수 있게 하면 "시간이 없어 질문"이 줄어든다. 너무 많이 넘는 경우를 사용자에게 묻도록 `over_needed`와 절반 기준을 둔다.
 - 범위 밖: 요일별 다른 권장 시간, 날짜별 가능 시간 직접 입력.
+
+## 8. 추가 계획: PDF 입력 (P1~P7, 12/21)
+
+순서는 앞과 같다: 이 계획 커밋(브랜치 `pdf-input`) → 별도 세션에서 테스트 작성(구현 전이라 새 테스트는 실패해야 함) → 구현 → 실제 PDF로 브라우저 확인 → 사용자 확인 뒤 `main`에 합친다.
+
+사용자 결정(12/21): PDF에서 뽑은 글자는 바로 주제 추출에 쓰지 않고 **범위 입력 칸에 채워** 사용자가 확인·수정한 뒤 "주제 뽑기"를 누른다. 라이브러리는 **pypdf**(순수 Python, `requirements.txt`에 추가). 스캔본(그림만 있는 PDF)의 글자 인식(OCR)은 하지 않는다.
+
+### 인수 기준
+
+| # | 인수 기준 | 확인 방법 |
+|---|---|---|
+| P1 | 입력 화면의 같은 폼 안에 PDF 파일 칸(`name="pdf"`, `accept=".pdf,application/pdf"`)과 "PDF에서 글자 가져오기" 버튼(`formaction`=`/scope/pdf`, `formenctype="multipart/form-data"`)이 있다 | 테스트 + 브라우저 |
+| P2 | 글자가 있는 PDF를 `/scope/pdf`로 올리면 200, 범위 입력 칸에 뽑은 글자가 들어 있고, 함께 보낸 마감일·권장 시간이 칸에 그대로 남는다. "N쪽에서 M자를 읽었습니다" 안내가 보인다. 초안·상태 파일은 만들어지지 않고 LLM은 호출되지 않는다 | 테스트 |
+| P3 | `extract_pdf_text`: 쪽 순서대로 이어 붙이고 쪽 사이는 빈 줄 하나, 줄 끝 공백 제거, 연속 빈 줄은 하나로, 앞뒤 공백 제거. 반환값은 `(글자, 쪽 수)` | 테스트 |
+| P4 | 거부: 파일 없음·빈 파일, PDF가 아님(첫 바이트가 `%PDF-`가 아님), 암호가 걸림, 깨진 PDF, 글자가 없음(스캔본), 100쪽 초과. 모두 400, 한글 이유, 입력한 글자·마감일·권장 시간 유지, 저장 없음. 글자 없음은 "스캔한 PDF" 안내를 포함 | 테스트 |
+| P5 | 10MB를 넘는 업로드는 413 대신 입력 화면에 한글 이유("10MB 이하")를 보여 준다(상태 코드 413 유지, 서버 오류 아님) | 테스트 |
+| P6 | 채워진 글자로 "주제 뽑기"를 누르면 지금과 같은 흐름이다(가짜 LLM으로 `/scope` → `/topics` 302) | 테스트 |
+| P7 | 기존 테스트는 수정 없이 통과. 한글 PDF(실제 수업 자료) 한 개로 브라우저에서 P1→P2→주제 뽑기까지 확인 | 테스트 + 브라우저 |
+
+### 바꿀 파일
+| 파일 | 내용 |
+|---|---|
+| `jarvis/pdf_text.py` (새 파일) | `extract_pdf_text`, `PdfError`, 상수 |
+| `jarvis/web/app.py` | `POST /scope/pdf`, `MAX_CONTENT_LENGTH`, 413 처리 |
+| `jarvis/web/templates/index.html` | 파일 칸과 버튼, 안내 문구 ("붙여넣거나 PDF에서 가져오기") |
+| `requirements.txt` | `pypdf` |
+| 테스트 | 별도 세션: 새 `tests/test_pdf_text.py`, `tests/test_pdf_web.py`. 테스트용 PDF는 테스트 안에서 만든다(pypdf `PdfWriter`의 빈 쪽·암호, 또는 직접 쓴 작은 PDF 바이트). 큰 파일이나 저작권 있는 PDF는 커밋하지 않는다 |
+
+### 테스트가 부를 함수
+```python
+# jarvis/pdf_text.py
+MAX_PDF_BYTES = 10 * 1024 * 1024
+MAX_PDF_PAGES = 100
+class PdfError(ValueError): ...           # str(e)는 화면에 그대로 보여 줄 한글 문장
+def extract_pdf_text(data: bytes) -> tuple[str, int]
+    # (정리한 글자, 쪽 수). 빈 데이터, %PDF- 아님, 암호, 깨짐, 쪽 수 초과, 글자 없음이면 PdfError
+
+# jarvis/web/app.py
+# POST /scope/pdf   form: pdf(파일), text, deadline, daily_hours
+#   성공: 200, index.html, form["text"] = 뽑은 글자, 안내 "N쪽에서 M자를 읽었습니다. 확인하고 고친 뒤 '주제 뽑기'를 누르세요."
+#   실패: 400 (PdfError), 413 (크기 초과), form은 보낸 값 그대로
+# app.config["MAX_CONTENT_LENGTH"] == MAX_PDF_BYTES + 여유 1MB (폼 글자 몫)
+```
+
+세부 규칙:
+- 글자 수 M은 정리한 뒤의 `len(text)`. 쪽 수 N은 PDF 전체 쪽 수.
+- 정리한 글자가 공백뿐이면 "글자를 읽을 수 없습니다. 스캔한 PDF(그림으로 된 PDF)는 지원하지 않습니다."
+- 업로드한 PDF는 디스크에 저장하지 않는다(메모리에서 읽고 버림).
+
+### 설계 메모
+- 칸에 채우는 이유: PDF 글자 추출은 머리글·쪽 번호·깨진 줄바꿈이 섞이기 쉽다. 사용자가 범위 밖 내용을 지우고 넘기면 주제 추출이 정확해지고, 근거 문장 검사도 사용자가 본 글자 기준으로 동작한다.
+- 같은 폼에 버튼 두 개(`formaction`)를 둔 이유: PDF를 가져와도 이미 입력한 마감일과 권장 시간이 남는다. 자바스크립트가 필요 없다.
+- 범위 밖: 스캔본 OCR, `.txt`·`.docx` 업로드, 여러 파일 한 번에, 쪽 범위 고르기.
