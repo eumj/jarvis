@@ -204,3 +204,70 @@ LLM이 돌려줄 JSON 형식(`parse_lesson`의 입력, 코드블록이나 앞뒤
 - 정답은 서버에만 있다. 채점은 `grade`가 하고 LLM은 채점에 쓰지 않는다.
 - 검색어만 주고 링크는 받지 않는다. LLM이 없는 주소를 만들어 낼 수 있어서다.
 - 범위 밖: 서술형 문제, 진단 퀴즈, 문제 자동 난이도 조절, 자료 PDF 내보내기.
+
+## 6. 추가 계획: 여러 일정 동시 진행 (M1~M8, 12/21)
+
+순서는 앞과 같다: 이 계획 커밋(브랜치 `multi-plan`) → 별도 세션에서 테스트와 평가 작성(구현 전이라 실패해야 함) → 구현(새 테스트와 기존 277개 모두 통과) → 실제 LLM 평가와 브라우저 확인 → 검증이 끝나면 `main`에 합친다. 제출본(`main`)은 그 전까지 바뀌지 않는다.
+
+기존 시험은 `state.study`(`deadline`, `daily_hours`, `goal_id`, `source`)가 일정 하나라고 가정한다. 시험을 고치지 않기 위해 `study`는 그대로 두고 뜻을 이렇게 정한다: `study["daily_hours"]`는 모든 일정이 나눠 쓰는 하루 시간이고, 나머지 키는 가장 최근에 만든 일정을 가리킨다. 일정 목록은 새 필드 `state.plans`에 둔다.
+
+### 인수 기준
+
+| # | 인수 기준 | 확인 방법 |
+|---|---|---|
+| M1 | `State.plans`가 저장·로드된다. `plans`가 없고 `study`에 마감일이 있는 예전 JSON은 `models.plans(state)`가 일정 1개로 돌려준다 | 테스트 |
+| M2 | `/topics/confirm`을 두 번 하면 일정 2개, 첫 일정 항목의 `id`, `due`, `hours`, `done`이 그대로다. 새 항목의 `goal_id`는 새 목표 | 테스트 |
+| M3 | `build_schedule(..., used=)`가 `used`를 뺀 남은 시간에만 배치한다. 두 번째 확정 뒤 날짜별 합계(모든 일정) ≤ 하루 시간. 남은 시간이 모자라면 `Infeasible`(부족 시간), 화면은 400과 부족 시간, 상태 파일 그대로. 복습일에 남은 시간이 없으면 `Infeasible` | 테스트 |
+| M4 | 다른 하루 시간으로 확정하면 `study["daily_hours"]`가 바뀐다. 기존 미완료 항목이 새 값을 넘는 날이 있으면 400, 그 날짜가 메시지에 있고 상태 파일 그대로 | 테스트 |
+| M5 | `POST /plans/<goal_id>/end`가 그 일정의 미완료 항목과 `plans` 원소를 지운다. 완료 항목, XP, 포인트, 다른 일정 항목은 그대로. 없는 일정은 한글 오류(500 아님) | 테스트 |
+| M6 | `observe(...)["plans"]`. 대상 항목 일정의 마감일 뒤로 옮기는 이월·쪼개기·보충 복습은 없다(되돌림). 재조정 뒤 모든 일정에서 항목 < 자기 마감일, 일정마다 복습일, 날짜별 합계(모든 일정) ≤ 하루 시간 | 테스트 |
+| M7 | 일정 2개일 때 `/plan`에 두 제목, 마감일, 끝내기 폼, 항목별 일정 표시. `/plan?plan=<goal_id>`는 그 일정 항목만. 공부 자료 프롬프트에 그 항목 일정의 원문이 들어간다 | 테스트 + 브라우저 |
+| M8 | 기존 테스트 277개 수정 없이 통과 | 테스트 |
+| ME1 | 실제 LLM: S8(일정 2개, 마감이 가까운 일정 A에 밀린 항목, A 마감 전에 빈 날 있음) → `carry_over`, S9(일정 2개, A에 밀린 항목, A 마감 전에 빈 시간 없음) → `ask`. 각 3회 중 5/6 이상. 기존 S1~S7도 다시 돌려 80% 이상 유지 | 수동 실행 |
+
+### 바꿀 파일
+| 파일 | 내용 |
+|---|---|
+| `jarvis/models.py` | `State.plans`, `plans(state)`, `plan_of(state, task)`, `end_plan(state, goal_id)` |
+| `jarvis/scheduler.py` | `build_schedule`의 `used` 인자, `used_hours(tasks, today)` |
+| `jarvis/agent.py` | 모든 일정 항목 관찰, `plans` 요약, 항목별 마감일, 일정별 제약 검사, 프롬프트에 일정 표시 |
+| `jarvis/web/app.py`, `templates/plan.html`, `index.html` | 확정 시 일정 추가, 하루 시간 변경 검사, 끝내기 경로, 일정 요약·표시·필터, 자료 원문을 항목 일정에서 |
+| `tests/test_multi_plan.py`, `tests/test_multi_plan_web.py` | 별도 세션에서 작성 |
+| `eval/scenarios_multi.json` | 별도 세션에서 작성 (S8, S9. 기존 평가 파일은 고치지 않음) |
+
+### 테스트가 부를 함수
+```python
+# jarvis/models.py
+State.plans: list[dict] = []     # [{"goal_id": int, "title": str, "deadline": ISO, "source": str}]
+def plans(state: State) -> list[dict]
+    # state.plans가 있으면 그대로. 없고 state.study에 deadline이 있으면
+    # [{"goal_id": study.get("goal_id"), "title": 그 목표 제목 또는 "공부 범위",
+    #   "deadline": study["deadline"], "source": study.get("source", "")}]. 둘 다 없으면 []
+def plan_of(state: State, task: Task) -> dict | None   # task.goal_id가 같은 일정. 일정이 1개면 그 일정
+def end_plan(state: State, goal_id: int) -> int        # 지운 미완료 항목 수. 없는 일정은 KeyError
+
+# jarvis/scheduler.py
+def used_hours(tasks: list[Task], today: date) -> dict[date, float]   # 미완료이고 due >= today인 항목의 날짜별 시간 합
+def build_schedule(topics, today, deadline, daily_hours, used: dict[date, float] | None = None) -> list[Slot]
+    # 날마다 쓸 수 있는 시간 = daily_hours - used.get(day, 0). 복습 Slot 시간 = 마감 전날 남은 시간
+    # used가 None이면 지금과 똑같다
+
+# jarvis/agent.py
+# plan_tasks(state): 모든 일정의 항목 (일정이 1개면 지금과 같음)
+# observe(...)["plans"] == [{"goal_id": int, "title": str, "deadline": ISO, "remaining_days": int,
+#                            "open_hours": float, "completion_rate": float}, ...]
+```
+
+화면 경로: `POST /plans/<goal_id>/end`(끝낸 뒤 `/plan`으로), `GET /plan?plan=<goal_id>`(그 일정 항목만).
+
+세부 규칙:
+- 확정: 기존 일정이 있으면 `plans(state)` 목록을 `state.plans`에 옮기고 새 일정을 덧붙인다. `study`는 새 일정의 `deadline`, `goal_id`, `source`와 새 `daily_hours`로 바뀐다.
+- `used`는 확정 시점의 기존 미완료 항목(`due >= today`)으로 계산한다. 이미 밀린 항목은 `used`에 들어가지 않는다(재조정이 다룬다).
+- 에이전트의 날짜 계산은 대상 항목의 `plan_of(...)["deadline"]`을 쓴다. 하루 시간은 `study["daily_hours"]` 하나다.
+- 일정별 제약(`_violations`): 일정마다 자기 항목이 자기 마감일 전에 있고 복습 항목이 마감일 전에 1개 이상. 날짜별 합계는 모든 미완료 항목으로 계산.
+- 프롬프트: 항목 줄에 일정 제목을 붙이고, 일정 요약 목록을 보여 준다. 규칙에 "항목은 자기 일정의 마감일 전에만 옮길 수 있다"를 더한다.
+
+### 설계 메모
+- 하루 시간을 일정마다 따로 두지 않은 이유: 사용자의 하루는 하나라서, 따로 두면 합친 분량이 실제 가능한 시간을 넘어도 막을 수 없다(12/21 사용자 결정).
+- 일정을 끝내도 완료 기록과 보상은 남긴다. 보상은 에이전트와 일정 관리가 건드리지 않는다는 기존 제약을 지킨다.
+- 범위 밖: 일정 사이 우선순위 수동 지정, 일정 이름 바꾸기, 끝낸 일정 되살리기.
