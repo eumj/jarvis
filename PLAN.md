@@ -271,3 +271,68 @@ def build_schedule(topics, today, deadline, daily_hours, used: dict[date, float]
 - 하루 시간을 일정마다 따로 두지 않은 이유: 사용자의 하루는 하나라서, 따로 두면 합친 분량이 실제 가능한 시간을 넘어도 막을 수 없다(12/21 사용자 결정).
 - 일정을 끝내도 완료 기록과 보상은 남긴다. 보상은 에이전트와 일정 관리가 건드리지 않는다는 기존 제약을 지킨다.
 - 범위 밖: 일정 사이 우선순위 수동 지정, 일정 이름 바꾸기, 끝낸 일정 되살리기.
+
+## 7. 추가 계획: 하루 시간은 권장값 (H1~H8, 12/21)
+
+순서는 앞과 같다: 이 계획 커밋(브랜치 `soft-hours`) → 별도 세션에서 테스트와 평가 작성·수정(구현 전이라 새 테스트는 실패해야 함) → 구현 → 실제 LLM 평가와 브라우저 확인 → 사용자 확인 뒤 `main`에 합친다.
+
+`study["daily_hours"]`는 이름을 그대로 두고 뜻만 "권장 시간"으로 바꾼다(저장 파일 호환). 새 상수 `scheduler.MAX_DAY_HOURS = 24`, `scheduler.HOURS_STEP = 0.25`.
+
+### 인수 기준
+
+| # | 인수 기준 | 확인 방법 |
+|---|---|---|
+| H1 | 입력 화면과 일정 화면에 "권장"이 보인다. 0 이하, 24 초과는 지금처럼 400 | 테스트 |
+| H2 | 권장 시간 안에 들어가면 `build_schedule` 결과가 지금과 같다. 넘으면 `Infeasible` 없이 모든 주제 시간이 배치되고, 날짜별 합계(used 포함)의 최댓값이 `level(...)`과 같고, 그 값은 권장 시간 + 0.25의 배수이며 0.25 낮추면 모자란다. 24시간으로도 모자라거나 공부일이 없으면 `Infeasible` | 테스트 |
+| H3 | 복습 Slot 시간 = 권장 − used(마감 전날), 1보다 작으면 min(1, 권장) | 테스트 |
+| H4 | 기존 항목이 새 권장 시간을 넘는 날이 있어도 확정이 200, `study["daily_hours"]`가 새 값 | 테스트 |
+| H5 | `/plan`의 넘는 날에 "권장 +N시간"(N은 `%g`). 넘는 날이 없으면 그 표시가 없다. 넘는 일정 확정 메시지에 넘는 날 수 | 테스트 + 브라우저 |
+| H6 | 권장 안에 빈 날이 있으면 이월·쪼개기·보충 복습 결과가 지금과 같다. 없으면 자기 마감 전 공부일에 배치되고(되돌리지 않음), 그 결과 가장 많이 찬 날 = 들어가는 가장 낮은 높이. 마감일·복습일·24시간 위반은 되돌림 | 테스트 |
+| H7 | `observe(...)["over_days"]`, `observe(...)["over_needed"]`, 결정 기록의 `"over_days"` | 테스트 |
+| H8 | 고친 기존 테스트 목록이 커밋 메시지에 있고, 나머지 기존 테스트는 수정 없이 통과 | 테스트 |
+| HE1 | 실제 LLM: S10(밀린 항목을 옮기면 권장을 절반 미만으로 넘음) → `carry_over` 또는 `split`, S11(절반 이상 넘음) → `ask`. 각 3회 중 5/6 이상. S1~S9도 다시 돌려 80% 이상(허용 행동이 바뀐 시나리오는 테스트 세션이 근거와 함께 고침) | 수동 실행 |
+
+### 바꿀 파일
+| 파일 | 내용 |
+|---|---|
+| `jarvis/scheduler.py` | `level`, `over_days`, 넘는 배치, 복습 시간, `check_schedule`은 24시간만 검사 |
+| `jarvis/agent.py` | 높이를 올려 가며 배치, `_violations`는 24시간 상한, 관찰 `over_days`·`over_needed`, 프롬프트 규칙, 결정 기록 `over_days` |
+| `jarvis/web/app.py`, `templates/index.html`, `topics.html`, `plan.html` | 권장 문구, 확정 시 거부 없애기와 넘는 날 메시지, 날짜별 넘는 표시 |
+| 테스트·평가 | 별도 세션: 새 `tests/test_soft_hours.py`(+웹), 아래 목록의 기존 테스트 수정, `eval/scenarios_soft.json`(S10, S11) |
+
+### 테스트가 부를 함수
+```python
+# jarvis/scheduler.py
+MAX_DAY_HOURS = 24
+HOURS_STEP = 0.25
+def level(topic_hours: float, days: list[date], daily_hours: float,
+          used: dict[date, float] | None = None) -> float
+    # 권장 안에 들어가면 daily_hours. 아니면 daily_hours + k*HOURS_STEP(k>=1) 중
+    # sum(max(0, L - used[d]) for d in days) >= topic_hours인 가장 작은 L.
+    # L > MAX_DAY_HOURS이거나 days가 비어 있으면 Infeasible
+def over_days(load: dict, daily_hours: float) -> dict           # {날짜: 넘는 시간} (넘는 날만, 키는 load의 키 그대로)
+def build_schedule(topics, today, deadline, daily_hours, used=None) -> list[Slot]
+    # 날마다 채우는 한도 = level(...) - used[d]. 앞 날부터 채우는 순서는 지금과 같다
+def check_schedule(slots, deadline, daily_hours) -> list[str]   # 하루 합계는 MAX_DAY_HOURS만 검사
+
+# jarvis/agent.py
+# observe(...)["over_days"]   == [{"date": ISO, "hours": float, "over": float}, ...]   오늘 이후, 날짜순
+# observe(...)["over_needed"] == [{"id": int, "title": str, "over": float}, ...]
+#     밀린 항목 중 carry_fits에 없는 것: 자기 마감 전 공부일에 통째로 옮길 때 가장 덜 넘는 날의 (합계 - 권장)
+# run_agent(...)["over_days"]  결정 뒤 넘는 날 (observe와 같은 형식)
+```
+
+세부 규칙:
+- 넘는 배치의 순서: 주제 순서대로 앞 날부터 채우되 날마다 한도는 `level - used[d]`. 그래서 마지막 공부일만 덜 찰 수 있다.
+- 에이전트의 높이 찾기: `daily`, `daily+0.25`, … `24`까지 차례로 기존 계산(`_carry_day`, `_split_pieces`, `_review_day`)을 그 높이로 돌려 처음 성공하는 높이를 쓴다.
+- 프롬프트: "하루 권장 시간"으로 바꾸고 규칙 추가 — "권장 시간 안에 넣을 수 없으면 over_needed를 본다. 넘는 시간이 권장 시간의 절반보다 작으면 이월이나 쪼개기를 골라도 되고, 절반 이상이면 ask로 묻는다."
+- 확정 메시지: 넘는 날이 있으면 "권장 시간보다 많은 날 N일(최대 +X시간)".
+
+### 고칠 기존 테스트 (H8, 테스트 세션이 결정)
+`test_scheduler.py`의 `test_daily_total_never_exceeds_daily_hours`, `test_built_schedule_passes_check_schedule`, `test_not_enough_time_raises_infeasible_with_shortfall`, `test_web.py`의 `test_infeasible_plan_shows_shortfall_and_saves_nothing`, `test_multi_plan.py`의 부족·복습일 없음·되돌림(시간 부족 원인) 테스트와 `RUNS`의 no_room 경우, `test_multi_plan_web.py`의 400 세 개, `test_agent.py`·`test_lesson.py`의 시간 부족으로 되돌리는 테스트. 마감일을 넘겨서 되돌리는 테스트는 그대로 유효하다.
+
+### 설계 메모
+- 넘는 시간을 고르게 나눈 이유: 한 날에 몰리면 그날을 못 지켜 다시 밀린다(12/21 사용자 결정).
+- 24시간 상한은 남긴다: 넘는 날 표시만 있으면 물리적으로 불가능한 일정도 만들어진다.
+- 에이전트가 넘길 수 있게 하면 "시간이 없어 질문"이 줄어든다. 너무 많이 넘는 경우를 사용자에게 묻도록 `over_needed`와 절반 기준을 둔다.
+- 범위 밖: 요일별 다른 권장 시간, 날짜별 가능 시간 직접 입력.
