@@ -78,6 +78,15 @@ th { color:var(--muted); font-weight:700; font-size:12px; }
 .badge.bad { background:var(--badbg); color:var(--bad); font-weight:700; animation: blink 1.2s steps(1) infinite; }
 .badge.ok { background:var(--okbg); color:var(--ok); }
 .badge.review { background:#e2d7ff; color:#4b2fb0; }
+/* several plans (M7): a colored tag per plan, one row per plan with its end button */
+.ptag { display:inline-block; font-size:11px; padding:0 6px; margin-right:6px; color:#fff; font-weight:700;
+        box-shadow: 0 -2px 0 0 var(--ink), 0 2px 0 0 var(--ink), -2px 0 0 0 var(--ink), 2px 0 0 0 var(--ink); }
+.ptag.pc0 { background:#3b5dc9; } .ptag.pc1 { background:#b13e53; }
+.ptag.pc2 { background:#257179; } .ptag.pc3 { background:#a05b1a; }
+.plans .plan-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 0; }
+.plans .plan-row + .plan-row { border-top:2px dashed #d8c9a6; }
+.plans .plan-row.on { background:#fff8e6; }
+.plans .plan-acts { margin-left:auto; display:flex; gap:6px; align-items:center; }
 .evidence { color:var(--muted); font-size:12px; }
 
 /* plan */
@@ -91,7 +100,8 @@ th { color:var(--muted); font-weight:700; font-size:12px; }
 .day li.done .t, .day li.done .t a.topic { color:var(--muted); text-decoration:line-through; }
 .day.today { background: repeating-linear-gradient(90deg, #ffe9a8 0 8px, #fff1c4 8px 16px); margin:0 -20px; padding:10px 20px; }
 .day.today .date { color:var(--accent); }
-.day.today .date small::before { content:"▶ "; }
+.day.today .date small:not(.load)::before { content:"▶ "; }
+.day .date small.load { font-size:11px; }
 .stats { display:flex; gap:28px; flex-wrap:wrap; font-size:13px; align-items:flex-end; }
 .stats b { display:block; font-size:22px; }
 .xp { flex:1 1 220px; }

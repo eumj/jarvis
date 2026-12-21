@@ -6,7 +6,28 @@
   <p class="sub">아직 일정이 없습니다.</p>
   <a class="btn" href="{{ url_for('index') }}">범위 입력하러 가기</a>
 {% else %}
-  <p class="sub">마감 {{ state.study.deadline }} · 하루 {{ '%g' % daily }}시간 · 오늘 {{ today }}</p>
+  {% if many %}
+  <p class="sub">일정 {{ plans|length }}개가 하루 {{ '%g' % daily }}시간을 함께 씁니다 · 오늘 {{ today }}</p>
+  {% else %}
+  <p class="sub">마감 {{ plans[0].deadline }} · 하루 {{ '%g' % daily }}시간 · 오늘 {{ today }}</p>
+  {% endif %}
+
+  <div class="card plans">
+    {% for p in plans %}
+    <div class="plan-row {{ 'on' if chosen and chosen.goal_id == p.goal_id }}">
+      <span class="ptag pc{{ p.index }}">{{ p.title }}</span>
+      <span class="muted">마감 {{ p.deadline }} · 항목 {{ p.total }}개 중 {{ p.done }}개 완료 · 남은 {{ '%g' % p.open_hours }}시간</span>
+      <span class="plan-acts">
+        {% if many %}<a class="btn small ghost" href="{{ url_for('plan', plan=p.goal_id) }}">이것만 보기</a>{% endif %}
+        <form method="post" action="{{ url_for('plan_end', goal_id=p.goal_id) }}" style="margin:0"
+              onsubmit="return confirm('이 일정을 끝낼까요? 남은 항목은 지워지고, 완료한 항목과 XP·포인트는 그대로입니다.')">
+          <button class="small ghost" type="submit">일정 끝내기</button>
+        </form>
+      </span>
+    </div>
+    {% endfor %}
+    {% if chosen %}<p class="muted" style="margin:.5em 0 0">'{{ chosen.title }}' 일정만 보는 중 · <a href="{{ url_for('plan') }}">전체 보기</a></p>{% endif %}
+  </div>
 
   <div class="card stats">
     <div><b>{{ done_count }}/{{ total }}</b>완료</div>
@@ -23,11 +44,13 @@
   <div class="card">
     {% for day, items in days.items() %}
     <div class="day {{ 'today' if day == today }}">
-      <div class="date">{{ day }}{% if day == today %}<small>오늘</small>{% endif %}</div>
+      <div class="date">{{ day }}{% if day == today %}<small>오늘</small>{% endif %}
+        {% if many and load.get(day) %}<small class="load">{{ '%g' % load[day] }}시간 배정 · 하루 {{ '%g' % daily }}시간</small>{% endif %}</div>
       <ul>
         {% for t in items %}
         <li class="{{ 'done' if t.done }}">
-          <span class="t"><a class="topic" href="{{ url_for('study', task_id=t.id) }}">{{ t.title }}</a>
+          <span class="t">{% if many %}<span class="ptag pc{{ color.get(label[t.id], 0) }}">{{ label[t.id] }}</span>{% endif %}
+            <a class="topic" href="{{ url_for('study', task_id=t.id) }}">{{ t.title }}</a>
             {% if t.kind == 'review' %}<span class="badge review">복습</span>{% endif %}
             {% if t.quiz_score is not none %}<span class="badge {{ 'ok' if t.quiz_score >= 0.6 else 'warn' }}">퀴즈 {{ (t.quiz_score * 100)|round|int }}%</span>{% endif %}
             {% if not t.done and t.due < today %}<span class="badge bad">밀림</span>{% endif %}

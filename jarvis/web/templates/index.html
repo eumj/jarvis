@@ -6,7 +6,7 @@
 
 {% if error %}<div class="msg error">{{ error }}</div>{% endif %}
 {% if has_draft %}<div class="msg ok">확인하지 않은 주제 목록이 있습니다. <a href="{{ url_for('topics') }}">주제 확인으로 이동</a></div>{% endif %}
-{% if has_plan %}<p class="muted">이미 만든 일정이 있습니다. 새로 입력해 확정하면 끝내지 않은 항목은 새 일정으로 바뀝니다. <a href="{{ url_for('plan') }}">현재 일정 보기</a></p>{% endif %}
+{% if has_plan %}<p class="muted">진행 중인 일정이 있습니다. 새로 입력해 확정하면 기존 일정은 그대로 두고 새 일정이 추가되며, 기존 일정이 쓰고 남은 하루 시간에만 배치됩니다. <a href="{{ url_for('plan') }}">현재 일정 보기</a></p>{% endif %}
 
 <form class="card" method="post" action="{{ url_for('scope') }}">
   <label for="text">범위 문서</label>

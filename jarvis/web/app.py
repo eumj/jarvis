@@ -25,7 +25,8 @@ from jarvis.agent import ACTION_LABELS, plain_reason, plan_tasks, run_agent
 from jarvis.planner import PlannerError, openrouter_complete
 from jarvis.rewards import (BOX_COST, GRADE_WEIGHTS, GRADES, ITEM_POOL, SLOTS,
                             InsufficientPoints, level_for_xp, xp_for_level)
-from jarvis.scheduler import Infeasible, build_schedule, study_days, validate_inputs
+from jarvis.scheduler import (Infeasible, build_schedule, study_days, used_hours,
+                              validate_inputs)
 from jarvis.scope import Topic, extract_topics
 
 REVIEW_DIFFICULTY = 2
@@ -90,7 +91,7 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
     def index():
         return render_template("index.html", form={}, error=None,
                                has_draft=load_draft() is not None,
-                               has_plan=bool(load_state().study))
+                               has_plan=bool(models.plans(load_state())))
 
     @app.post("/scope")
     def scope():
@@ -171,22 +172,31 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
 
         deadline = date.fromisoformat(draft["deadline"])
         daily = float(draft["daily_hours"])
+        state = load_state()
+        existing = list(models.plans(state))
+        # M3/M4: plans share one daily budget; the new plan only gets what the
+        # unfinished tasks of the other plans leave free
+        used = used_hours(state.tasks, today) if existing else {}
+        too_full = sorted((d, h) for d, h in used.items() if h > daily + 1e-9)
+        if too_full:
+            d, h = too_full[0]
+            return render_topics(draft, rows, [
+                f"{d}에 이미 다른 일정이 {h:g}시간 잡혀 있어 하루 공부 시간을 {daily:g}시간으로 "
+                f"줄일 수 없습니다. 하루 공부 시간을 {h:g}시간 이상으로 입력하세요."], 400)
         try:
-            slots = build_schedule(chosen, today, deadline, daily)
+            slots = build_schedule(chosen, today, deadline, daily, used=used)
         except Infeasible as e:
-            msg = (f"공부 가능 시간이 {e.shortfall:g}시간 부족합니다. "
+            msg = (f"공부 가능 시간이 {e.shortfall:g}시간 부족합니다"
+                   f"{' (다른 일정이 쓰는 시간을 뺀 남는 시간 기준)' if used else ''}. "
                    "주제를 삭제하거나 시간을 줄이거나, 마감일을 늦춰 다시 입력하세요.")
             if str(e) and "복습일" in str(e):
-                msg = f"{e} (부족한 시간 {e.shortfall:g}시간)"
+                msg = str(e) if not e.shortfall else f"{e} (부족한 시간 {e.shortfall:g}시간)"
             return render_topics(draft, rows, [msg], 400)
         except ValueError as e:
             return render_topics(draft, rows, [str(e)], 400)
 
-        state = load_state()
-        old_goal = state.study.get("goal_id") if state.study else None
-        if old_goal is not None:      # replace the unfinished part of the previous plan
-            state.tasks = [t for t in state.tasks if t.goal_id != old_goal or t.done]
-        goal = models.add_goal(state, f"{draft.get('title') or '공부 범위'} (마감 {deadline})")
+        title = draft.get("title") or "공부 범위"
+        goal = models.add_goal(state, f"{title} (마감 {deadline})")
         for s in slots:
             review = s.kind == "review"
             topic = None if review else chosen[s.topic_index]
@@ -195,12 +205,30 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
                                    goal_id=goal.id, kind="review" if review else "normal")
             task.hours = s.hours
             task.evidence = "" if review else topic.evidence
+        source = draft.get("source", "")[:lessons.MAX_SOURCE_CHARS]
+        state.plans = existing + [{"goal_id": goal.id, "title": title,
+                                   "deadline": deadline.isoformat(), "source": source}]
         state.study = {"deadline": deadline.isoformat(), "daily_hours": daily,
-                       "goal_id": goal.id,
-                       "source": draft.get("source", "")[:lessons.MAX_SOURCE_CHARS]}
+                       "goal_id": goal.id, "source": source}
         save_state(state)
         draft_path.unlink(missing_ok=True)
-        flash(f"일정을 만들었습니다: 주제 {len(chosen)}개, 항목 {len(slots)}개.", "ok")
+        more = f" 진행 중인 일정 {len(state.plans)}개." if len(state.plans) > 1 else ""
+        flash(f"일정을 만들었습니다: 주제 {len(chosen)}개, 항목 {len(slots)}개.{more}", "ok")
+        return redirect(url_for("plan"))
+
+    # --- end one plan (M5) ---
+    @app.post("/plans/<int:goal_id>/end")
+    def plan_end(goal_id):
+        state = load_state()
+        try:
+            title = next(p["title"] for p in models.plans(state) if p["goal_id"] == goal_id)
+            removed = models.end_plan(state, goal_id)
+        except (KeyError, StopIteration):
+            flash("그런 일정이 없습니다. 이미 끝냈거나 잘못된 주소입니다.", "error")
+            return redirect(url_for("plan"))
+        save_state(state)
+        flash(f"'{title}' 일정을 끝냈습니다. 남은 항목 {removed}개를 지웠고, "
+              "완료한 항목과 XP·포인트는 그대로입니다.", "ok")
         return redirect(url_for("plan"))
 
     # --- 3. plan ---
@@ -208,18 +236,40 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
     def plan():
         state = load_state()
         today = today_fn()
-        tasks = sorted(plan_tasks(state), key=lambda t: (t.due, t.id)) if state.study else []
+        ps = models.plans(state)
+        all_tasks = sorted(plan_tasks(state), key=lambda t: (t.due, t.id)) if ps else []
+        # M7: one summary per plan, a plan label per task, and ?plan=<goal_id> to filter
+        label = {t.id: (models.plan_of(state, t) or {}).get("title", "") for t in all_tasks}
+        summaries = []
+        for p in ps:
+            mine = [t for t in all_tasks if models.plan_of(state, t) == p]
+            summaries.append({**p, "done": sum(t.done for t in mine), "total": len(mine),
+                              "open_hours": sum(t.hours or 0 for t in mine if not t.done),
+                              "index": len(summaries) % 4})
+        color = {s["title"]: s["index"] for s in summaries}
+        chosen = None
+        arg = request.args.get("plan", "")
+        if arg:
+            chosen = next((p for p in ps if str(p["goal_id"]) == arg), None)
+            if chosen is None:
+                flash("그런 일정이 없습니다. 전체 일정을 보여 줍니다.", "error")
+        tasks = [t for t in all_tasks if chosen is None or models.plan_of(state, t) == chosen]
         days: dict[str, list] = {}
         for t in tasks:
             days.setdefault(t.due, []).append(t)
-        daily = state.study.get("daily_hours") if state.study else None
+        daily = state.study.get("daily_hours") if ps else None
         last = state.decisions[-1] if state.decisions else None
         level = level_for_xp(state.xp)
         lo, hi = xp_for_level(level), xp_for_level(level + 1)
+        load: dict[str, float] = {}
+        for t in all_tasks:
+            if not t.done:
+                load[t.due] = load.get(t.due, 0) + (t.hours or 0)
         return render_template(
             "plan.html", state=state, days=days, today=today.isoformat(), daily=daily,
             level=level, xp_next=hi, xp_in=state.xp - lo,
-            last=last, has_plan=bool(tasks),
+            last=last, has_plan=bool(all_tasks), plans=summaries, chosen=chosen,
+            label=label, color=color, many=len(ps) > 1, load=load,
             done_count=sum(t.done for t in tasks), total=len(tasks))
 
     # --- 4. done check ---
@@ -246,7 +296,7 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
     @app.post("/agent/run")
     def agent_run():
         state = load_state()
-        if not state.study:
+        if not models.plans(state):
             flash("일정이 없습니다. 먼저 범위를 입력해 일정을 만드세요.", "error")
             return redirect(url_for("index"))
         d = run_agent(state, today_fn(), llm)
@@ -274,10 +324,13 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         today = today_fn()
         key = lessons.lesson_key(task.title)
         topics = []
-        if task.kind == "review":           # a review day points back to every topic
+        if task.kind == "review":           # a review day points back to its plan's topics
             seen = set()
+            own = models.plan_of(state, task)
             for t in sorted(plan_tasks(state), key=lambda t: (t.due, t.id)):
                 k = lessons.lesson_key(t.title)
+                if own is not None and models.plan_of(state, t) != own:
+                    continue
                 if t.kind != "review" and k not in seen:
                     seen.add(k)
                     topics.append({"id": t.id, "key": k, "has_lesson": k in state.lessons,
@@ -310,8 +363,9 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         if key in state.lessons and request.form.get("force") != "1":
             return redirect(url_for("study", task_id=task_id))
         try:
-            les = lessons.generate_lesson(key, task.evidence, (state.study or {}).get("source", ""),
-                                          llm)
+            own = models.plan_of(state, task)         # M7: the task's own plan's document
+            source = own["source"] if own else (state.study or {}).get("source", "")
+            les = lessons.generate_lesson(key, task.evidence, source, llm)
         except PlannerError as e:
             flash(f"공부 자료를 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요. (생성 실패: {e})", "error")
             return redirect(url_for("study", task_id=task_id))

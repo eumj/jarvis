@@ -49,6 +49,10 @@ class State:
     study: dict = field(default_factory=dict)
     decisions: list[dict] = field(default_factory=list)   # agent decision log
     lessons: dict = field(default_factory=dict)           # lesson_key -> asdict(Lesson)
+    # Several plans at once (M1): [{"goal_id", "title", "deadline": ISO, "source"}].
+    # study["daily_hours"] is the budget they share; study's other keys point at the
+    # newest plan. Empty in files written before M1: see plans().
+    plans: list[dict] = field(default_factory=list)
 
     def new_id(self) -> int:
         n = self.next_id
@@ -83,6 +87,51 @@ def add_goal(state: State, title: str) -> Goal:
     goal = Goal(state.new_id(), title)
     state.goals.append(goal)
     return goal
+
+
+def plans(state: State) -> list[dict]:
+    """The study plans in progress (M1).
+
+    state.plans when it has any; otherwise the single plan an older file keeps in
+    state.study; otherwise none."""
+    if state.plans:
+        return state.plans
+    if not state.study or not state.study.get("deadline"):
+        return []
+    gid = state.study.get("goal_id")
+    title = next((g.title for g in state.goals if g.id == gid), None) or "공부 범위"
+    return [{"goal_id": gid, "title": title, "deadline": state.study["deadline"],
+             "source": state.study.get("source", "")}]
+
+
+def plan_of(state: State, task: Task) -> dict | None:
+    """The plan a task belongs to. With one plan, that plan (older tasks may have no goal)."""
+    ps = plans(state)
+    if len(ps) == 1:
+        return ps[0]
+    return next((p for p in ps if p["goal_id"] == task.goal_id), None)
+
+
+def end_plan(state: State, goal_id: int) -> int:
+    """End one plan (M5): drop its unfinished tasks and its entry. Done tasks and
+    rewards stay. Returns how many tasks were removed. Unknown plan: KeyError."""
+    ps = list(plans(state))
+    ended = next((p for p in ps if p["goal_id"] == goal_id), None)
+    if ended is None:
+        raise KeyError("그런 일정이 없습니다.")
+    keep = [t for t in state.tasks if t.goal_id != goal_id or t.done]
+    removed = len(state.tasks) - len(keep)
+    state.tasks = keep
+    state.plans = [p for p in ps if p is not ended]
+    daily = (state.study or {}).get("daily_hours")
+    if state.plans:
+        if state.study.get("goal_id") == goal_id:     # study pointed at the ended plan
+            last = state.plans[-1]
+            state.study = {**state.study, "deadline": last["deadline"],
+                           "goal_id": last["goal_id"], "source": last["source"]}
+    else:                       # no plan left: keep only the shared daily hours
+        state.study = {"daily_hours": daily} if daily is not None else {}
+    return removed
 
 
 def add_task(state: State, title: str, due: date, difficulty: int = 1,

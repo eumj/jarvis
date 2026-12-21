@@ -32,8 +32,9 @@ ACTION_LABELS = {"carry_over": "이월", "split": "쪼개기", "reprioritize": "
 PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니다. 아래 상황을 보고 행동 하나를 고르세요.
 
 오늘: {today}
-마감일: {deadline} (마감일 당일에는 공부 항목을 둘 수 없고, 전날은 복습일입니다)
-하루 공부 가능 시간: {daily}시간
+일정과 마감일 (마감일 당일에는 그 일정의 공부 항목을 둘 수 없고, 마감 전날은 그 일정의 복습일입니다):
+{plans}
+하루 공부 가능 시간: {daily}시간 (모든 일정이 함께 나눠 씁니다)
 
 관찰:
 {observation}
@@ -55,13 +56,15 @@ PROMPT = """당신은 학생의 공부 일정을 관리하는 에이전트입니
 
 규칙:
 - 완료한 항목과 복습 항목은 targets에 넣지 마세요. 복습일은 마감 전날로 고정입니다.
+- 항목은 자기 일정의 마감일 전에만 옮길 수 있습니다. 다른 일정의 남는 시간이 자기 마감일 뒤에만 있으면 쓸 수 없습니다.
 - 관찰의 carry_fits와 review_fits는 프로그램이 날짜별 남는 시간으로 계산한 값이니 그대로 따르세요.
   carry_over의 targets는 carry_fits에 있는 id만 됩니다. 밀린 항목이 carry_fits에 없으면 통째로 옮길 날이 없다는 뜻이니 split(나눠 넣을 시간이 있을 때)이나 ask를 고르세요.
+  split의 targets는 split_fits(자기 마감일 전의 남는 시간에 나눠 넣을 수 있는 밀린 항목)에 있는 id만 됩니다. 밀린 항목이 carry_fits에도 split_fits에도 없으면 ask를 고르세요.
   add_review의 targets는 review_fits에 있는 id만 됩니다. weak가 있는데 review_fits가 비어 있으면 ask를 고르세요.
 - targets는 최대 {max_changes}개의 항목 id입니다. ask와 no_action은 빈 배열이어도 됩니다.
 - 날짜와 시간은 정하지 마세요. 프로그램이 계산합니다.
 - reason에는 관찰한 숫자를 근거로 이유를 한두 문장의 한국어로 쓰세요. reason과 question은 학생에게 그대로 보여 줍니다.
-  관찰의 키 이름(overdue, capacity_left, weak, carry_fits, review_fits 등)이나 행동 이름(carry_over, split 등) 같은 영어 변수 이름은 쓰지 마세요.
+  관찰의 키 이름(overdue, capacity_left, weak, carry_fits, split_fits, review_fits 등)이나 행동 이름(carry_over, split 등) 같은 영어 변수 이름은 쓰지 마세요.
   "밀린 항목", "여유 시간", "확인 문제 점수가 낮은 항목", "이월", "쪼개기", "보충 복습"처럼 쉬운 말로 쓰고, 항목은 id 번호 대신 제목으로 부르세요.
 - JSON 객체 하나만 출력하세요. 설명이나 코드블록은 쓰지 마세요.
 형식: {{"action": "...", "targets": [id, ...], "reason": "...", "question": "ask일 때만"}}"""
@@ -73,6 +76,7 @@ PLAIN_WORDS = {
     "remaining_days": "남은 일수", "remaining_hours": "남은 시간",
     "completion_rate": "완료율", "capacity_left": "여유 시간", "shortfall": "부족한 시간",
     "carry_fits": "통째로 옮길 수 있는 항목", "review_fits": "보충 복습을 넣을 수 있는 항목",
+    "split_fits": "나눠 넣을 수 있는 항목", "open_hours": "남은 공부 시간",
     "weak": "확인 문제 점수가 낮은 항목", "quiz_score": "확인 문제 점수",
     "targets": "대상", **ACTION_LABELS,
 }
@@ -114,16 +118,42 @@ class Action:
 # --- helpers -----------------------------------------------------------------
 
 def plan_tasks(state: State) -> list[Task]:
-    """Tasks of the current study plan (all tasks if no plan goal is recorded)."""
-    gid = state.study.get("goal_id") if state.study else None
-    return [t for t in state.tasks if gid is None or t.goal_id == gid]
+    """Tasks of every plan in progress (M6). A plan with no goal recorded (an
+    older file) takes all tasks; with no plan at all, all tasks."""
+    gids = {p["goal_id"] for p in models.plans(state)}
+    if not gids or None in gids:
+        return list(state.tasks)
+    return [t for t in state.tasks if t.goal_id in gids]
 
 
 def _study(state: State) -> tuple[date, float]:
-    if not state.study or not state.study.get("deadline"):
+    """(latest plan deadline, shared daily hours)."""
+    ps = models.plans(state)
+    if not ps:
         raise ValueError("공부 일정이 없습니다. 먼저 범위를 입력해 일정을 만드세요.")
-    return (date.fromisoformat(state.study["deadline"]),
+    return (max(date.fromisoformat(p["deadline"]) for p in ps),
             float(state.study["daily_hours"]))
+
+
+def _deadline_of(state: State, task: Task) -> date:
+    """The deadline of the task's own plan (the latest one if it has none)."""
+    p = models.plan_of(state, task)
+    return date.fromisoformat(p["deadline"]) if p else _study(state)[0]
+
+
+def _plan_summaries(state: State, today: date) -> list[dict]:
+    tasks = plan_tasks(state)
+    out = []
+    for p in models.plans(state):
+        mine = [t for t in tasks if models.plan_of(state, t) == p]
+        deadline = date.fromisoformat(p["deadline"])
+        out.append({
+            "goal_id": p["goal_id"], "title": p["title"], "deadline": p["deadline"],
+            "remaining_days": (deadline - today).days,
+            "open_hours": round(sum(_hours(t) for t in mine if not t.done), 2),
+            "completion_rate": round(sum(t.done for t in mine) / len(mine), 4) if mine else 0.0,
+        })
+    return out
 
 
 def _hours(t: Task) -> float:
@@ -171,12 +201,21 @@ def observe(state: State, today: date) -> dict:
         "shortfall": round(max(0.0, remaining_hours - available), 2),
         "weak": [{"id": t.id, "title": t.title, "score": t.quiz_score}
                  for t in sorted(open_tasks, key=lambda t: (t.due, t.id)) if _is_weak(t)],
-        # overdue ids that fit whole on some study day: carry_over can move them (code-computed)
-        "carry_fits": [i for i in overdue if _carry_day(tasks, next(t for t in open_tasks if t.id == i),
-                                                         today, deadline, daily)],
+        # overdue ids that fit whole on some study day before their own plan's
+        # deadline: carry_over can move them (code-computed, all plans' hours counted)
+        "carry_fits": [t.id for t in sorted(open_tasks, key=lambda t: (t.due, t.id))
+                       if t.id in overdue
+                       and _carry_day(tasks, t, today, _deadline_of(state, t), daily)],
+        # overdue ids that split can spread over free hours before their own plan's
+        # deadline (several plans can make this differ from what the totals suggest)
+        "split_fits": [t.id for t in sorted(open_tasks, key=lambda t: (t.due, t.id))
+                       if t.id in overdue and t.kind != "review"
+                       and _split_pieces(tasks, t, today, _deadline_of(state, t), daily)],
         # weak ids whose supplementary review fits on some study day (computed by code)
         "review_fits": [t.id for t in sorted(open_tasks, key=lambda t: (t.due, t.id))
-                        if _is_weak(t) and _review_day(tasks, t, today, deadline, daily)],
+                        if _is_weak(t)
+                        and _review_day(tasks, t, today, _deadline_of(state, t), daily)],
+        "plans": _plan_summaries(state, today),
     }
 
 
@@ -280,22 +319,41 @@ def build_prompt(obs: dict, state: State) -> str:
     today = date.fromisoformat(obs["today"]) if obs.get("today") else date.today()
     tasks = sorted(plan_tasks(state), key=lambda t: (t.due, t.id))
     overdue = set(obs.get("overdue", []))
+    ps = models.plans(state)
+    many = len(ps) > 1
     lines = []
     for t in tasks:
         status = "완료" if t.done else ("밀림" if t.id in overdue else "예정")
         kind = "복습" if t.kind == "review" else "공부"
         score = "-" if t.quiz_score is None else f"{round(t.quiz_score * 100)}%"
-        lines.append(f"- {t.id}, {t.title}, {t.due}, {_hours(t):g}시간, "
+        p = models.plan_of(state, t) if many else None
+        title = f"[{p['title']}] {t.title}" if p else t.title
+        lines.append(f"- {t.id}, {title}, {t.due}, {_hours(t):g}시간, "
                      f"난이도 {t.difficulty}, {kind}, {status}, {score}")
+    summary = {p["goal_id"]: p for p in obs.get("plans") or []}
+    plan_lines = []
+    for p in ps:
+        line = (f"- {p['title'] + ': ' if many else ''}마감 {p['deadline']} (복습일 "
+                f"{date.fromisoformat(p['deadline']) - timedelta(days=1)})")
+        s = summary.get(p["goal_id"])
+        if s and many:
+            line += (f", 남은 {s['remaining_days']}일, 남은 공부 {s['open_hours']:g}시간, "
+                     f"완료율 {round(s['completion_rate'] * 100)}%")
+        plan_lines.append(line)
+    # the per-plan summary is written out above; the JSON keeps the totals
+    shown = {k: v for k, v in obs.items() if k != "plans"}
+    review_days = {date.fromisoformat(p["deadline"]) - timedelta(days=1): p["title"] for p in ps}
     load = _load_by_day(tasks)
     day_lines = []
     for d in _days(today, deadline - timedelta(days=1)):
         used = load.get(d.isoformat(), 0.0)
-        mark = " (복습일)" if d == deadline - timedelta(days=1) else ""
+        mark = ""
+        if d in review_days:
+            mark = f" ({review_days[d]} 복습일)" if many else " (복습일)"
         day_lines.append(f"- {d}{mark}: {used:g}시간 / 남는 시간 {max(0.0, daily - used):g}시간")
     return PROMPT.format(
-        today=today, deadline=deadline, daily=f"{daily:g}",
-        observation=json.dumps(obs, ensure_ascii=False),
+        today=today, plans="\n".join(plan_lines), daily=f"{daily:g}",
+        observation=json.dumps(shown, ensure_ascii=False),
         tasks="\n".join(lines) or "(없음)", days="\n".join(day_lines) or "(없음)",
         max_changes=MAX_CHANGES)
 
@@ -324,20 +382,30 @@ def decide(obs: dict, state: State, complete=None, retries: int = 1) -> Action:
 # --- apply -------------------------------------------------------------------
 
 def _violations(state: State, today: date) -> list[str]:
-    """REQUIREMENTS 7-9 on the current plan tasks."""
-    deadline, daily = _study(state)
+    """REQUIREMENTS 7-9 for every plan (M6): each task before its own plan's
+    deadline, a review day before each deadline, and the daily limit over the
+    tasks of all plans together."""
+    _, daily = _study(state)
     tasks = plan_tasks(state)
+    ps = models.plans(state)
+    many = len(ps) > 1
     problems = []
     for t in tasks:
+        deadline = _deadline_of(state, t)
         if not t.done and date.fromisoformat(t.due) >= deadline:
-            problems.append(f"'{t.title}'이(가) 마감일 당일 또는 이후({t.due})에 있습니다.")
+            where = f"자기 일정의 마감일({deadline})" if many else "마감일"
+            problems.append(f"'{t.title}'이(가) {where} 당일 또는 이후({t.due})에 있습니다.")
         if t.hours is not None and t.hours <= 0:
             problems.append(f"'{t.title}'의 시간이 0 이하입니다.")
     for d, h in sorted(_load_by_day(tasks).items()):
         if h > daily + EPS:
             problems.append(f"{d}의 배정 시간 {h:g}시간이 하루 가능 시간 {daily:g}시간을 넘습니다.")
-    if not any(t.kind == "review" and date.fromisoformat(t.due) < deadline for t in tasks):
-        problems.append("마감일 전에 복습일이 없습니다.")
+    for p in ps:
+        deadline = date.fromisoformat(p["deadline"])
+        mine = [t for t in tasks if models.plan_of(state, t) == p]
+        if not any(t.kind == "review" and date.fromisoformat(t.due) < deadline for t in mine):
+            problems.append(f"'{p['title']}' 마감일 전에 복습일이 없습니다." if many
+                            else "마감일 전에 복습일이 없습니다.")
     return problems
 
 
@@ -397,10 +465,12 @@ def _carry_over(state, task, today, deadline, daily) -> list[dict]:
     return _changes_since(state, before, [task.id])
 
 
-def _split(state, task, today, deadline, daily) -> list[dict]:
+def _split_pieces(tasks, task, today, deadline, daily) -> list[tuple[date, float]] | None:
+    """Where split would put the task's pieces (each at most half of it, on study
+    days before its own deadline), or None if it does not fit in 2+ pieces."""
     total = _hours(task)
     cap = total / 2                     # every piece is at most half: at least 2 pieces
-    load = _load_by_day(plan_tasks(state), skip={task.id})
+    load = _load_by_day(tasks, skip={task.id})
     pieces: list[tuple[date, float]] = []
     left = total
     for d in _study_days(today, deadline):
@@ -413,7 +483,13 @@ def _split(state, task, today, deadline, daily) -> list[dict]:
         if take > EPS:
             pieces.append((d, round(take, 4)))
             left -= take
-    if left > EPS or len(pieces) < 2:
+    return None if left > EPS or len(pieces) < 2 else pieces
+
+
+def _split(state, task, today, deadline, daily) -> list[dict]:
+    total = _hours(task)
+    pieces = _split_pieces(plan_tasks(state), task, today, deadline, daily)
+    if pieces is None:
         raise _NoRoom(f"'{task.title}'({total:g}시간)을 나눠 넣을 빈 시간이 부족합니다.")
     n = len(pieces)
     base_title, changes = task.title, []
@@ -473,7 +549,7 @@ def _apply(state: State, action: Action, today: date) -> tuple[list[dict], list[
     if action.kind in ("ask", "no_action"):
         return [], []
     targets = _check_targets(action.kind, action.targets, state)
-    deadline, daily = _study(state)
+    _, daily = _study(state)
     by_id = {t.id: t for t in plan_tasks(state)}
     saved_tasks, saved_next = copy.deepcopy(state.tasks), state.next_id
     try:
@@ -483,8 +559,8 @@ def _apply(state: State, action: Action, today: date) -> tuple[list[dict], list[
         else:
             step = {"carry_over": _carry_over, "split": _split,
                     "add_review": _add_review}[action.kind]
-            for i in targets:
-                changes += step(state, by_id[i], today, deadline, daily)
+            for i in targets:      # each task moves only before its own plan's deadline
+                changes += step(state, by_id[i], today, _deadline_of(state, by_id[i]), daily)
         problems = _violations(state, today)
     except _NoRoom as e:
         changes, problems = [], [str(e)]
@@ -520,7 +596,7 @@ def run_agent(state: State, today: date, complete=None) -> dict:
     kind, targets, reason, question = action.kind, list(action.targets), action.reason, action.question
     if action.kind in CHANGING and not changes:
         proposed = {"action": action.kind, "targets": targets, "reason": action.reason}
-        reason = (f"{ACTION_LABELS[action.kind]}을(를) 적용하면 일정 제약을 어겨 "
+        reason = (f"{_with_particle(ACTION_LABELS[action.kind], '을')} 적용하면 일정 제약을 어겨 "
                   f"되돌렸습니다: {'; '.join(problems)} (원래 이유: {action.reason})")
         kind, targets, question = "no_action", [], ""
     decision = {

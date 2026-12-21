@@ -51,9 +51,22 @@ def study_days(today: date, deadline: date) -> list[date]:
     return [today + timedelta(days=i) for i in range(max(0, n))]
 
 
+def used_hours(tasks, today: date) -> dict[date, float]:
+    """Hours already taken per day by unfinished tasks due today or later (M3)."""
+    used: dict[date, float] = defaultdict(float)
+    for t in tasks:
+        if not t.done and t.due >= today.isoformat():
+            used[date.fromisoformat(t.due)] += float(t.hours or 0)
+    return dict(used)
+
+
 def build_schedule(topics: list[Topic], today: date, deadline: date,
-                   daily_hours: float) -> list[Slot]:
+                   daily_hours: float, used: dict[date, float] | None = None) -> list[Slot]:
     """Place every topic's hours on study days, then add the review day.
+
+    `used` holds the hours other plans already take per day (M3): only what is
+    left of daily_hours is filled, and the review slot gets what is left on the
+    day before the deadline. Without `used` every day is free.
 
     Raises Infeasible if the topics need more hours than the study days hold,
     and ValueError if a topic has no hours yet (it still needs checking).
@@ -61,18 +74,24 @@ def build_schedule(topics: list[Topic], today: date, deadline: date,
     validate_inputs(deadline, daily_hours, today)
     if any(t.hours is None or t.hours <= 0 for t in topics):
         raise ValueError("공부 시간이 정해지지 않은 주제가 있습니다 (확인 필요).")
+    used = used or {}
     days = study_days(today, deadline)
+    rooms = [max(0.0, daily_hours - used.get(d, 0.0)) for d in days]
     total = sum(t.hours for t in topics)
-    capacity = len(days) * daily_hours
+    capacity = sum(rooms)
     if total > capacity + EPS:
         raise Infeasible(round(total - capacity, 2))
     review_day = deadline - timedelta(days=1)
     if review_day < today:
         raise Infeasible(round(total, 2),
                          "마감일이 오늘이라 복습일을 둘 수 없습니다. 마감일을 늦추세요.")
+    review_hours = round(daily_hours - used.get(review_day, 0.0), 4)
+    if review_hours <= EPS:
+        raise Infeasible(0.0, f"복습일({review_day})에 다른 일정이 하루 시간을 모두 써서 "
+                              "복습 시간이 없습니다. 마감일을 바꾸거나 하루 공부 시간을 늘리세요.")
 
     slots: list[Slot] = []
-    day_i, room = 0, daily_hours
+    day_i, room = 0, rooms[0] if rooms else 0.0
     for i, t in enumerate(topics):
         parts: list[tuple[int, float]] = []
         left = t.hours
@@ -80,7 +99,8 @@ def build_schedule(topics: list[Topic], today: date, deadline: date,
             if room <= EPS:
                 if day_i + 1 >= len(days):   # only float dust can be left here
                     break
-                day_i, room = day_i + 1, daily_hours
+                day_i, room = day_i + 1, rooms[day_i + 1]
+                continue
             take = min(left, room)
             parts.append((day_i, round(take, 4)))
             left -= take
@@ -89,7 +109,8 @@ def build_schedule(topics: list[Topic], today: date, deadline: date,
         for k, (d, h) in enumerate(parts, 1):
             title = t.title if n == 1 else f"{t.title} ({k}/{n})"
             slots.append(Slot(days[d], title, h, "study", i))
-    slots.append(Slot(review_day, REVIEW_TITLE, daily_hours, "review", None))
+    review = daily_hours if not used.get(review_day) else review_hours
+    slots.append(Slot(review_day, REVIEW_TITLE, review, "review", None))
     return slots
 
 
