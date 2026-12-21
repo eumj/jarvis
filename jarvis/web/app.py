@@ -22,6 +22,7 @@ from werkzeug.exceptions import HTTPException
 from jarvis import lesson as lessons
 from jarvis import models, sprites
 from jarvis.agent import ACTION_LABELS, over_day_rows, plain_reason, plan_tasks, run_agent
+from jarvis.pdf_text import MAX_PDF_BYTES, PdfError, extract_pdf_text
 from jarvis.planner import PlannerError, openrouter_complete
 from jarvis.rewards import (BOX_COST, GRADE_WEIGHTS, GRADES, ITEM_POOL, SLOTS,
                             InsufficientPoints, level_for_xp, xp_for_level)
@@ -55,6 +56,7 @@ def _parse_hours(text: str, what: str) -> float:
 def create_app(data_path: Path | None = None, complete=None, today_fn=date.today,
                rng: random.Random | None = None) -> Flask:
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_BYTES + 1024 * 1024   # PDF + the other fields
     rng = rng or random.Random()
     app.secret_key = os.environ.get("JARVIS_SECRET_KEY") or secrets.token_hex(16)
     data_path = Path(data_path or models.data_path())
@@ -92,6 +94,36 @@ def create_app(data_path: Path | None = None, complete=None, today_fn=date.today
         return render_template("index.html", form={}, error=None,
                                has_draft=load_draft() is not None,
                                has_plan=bool(models.plans(load_state())))
+
+    TOO_LARGE = f"PDF 파일이 너무 큽니다. {MAX_PDF_BYTES // (1024 * 1024)}MB 이하 파일만 올릴 수 있습니다."
+
+    def input_page(form, status, error=None, notice=None):
+        # reads only: an upload must not create a state or draft file
+        has_plan = data_path.exists() and bool(models.plans(load_state()))
+        return render_template("index.html", form=form, error=error, notice=notice,
+                               has_draft=draft_path.exists(), has_plan=has_plan), status
+
+    @app.post("/scope/pdf")
+    def scope_pdf():
+        form = {k: request.form.get(k, "") for k in ("text", "deadline", "daily_hours")}
+        upload = request.files.get("pdf")
+        try:
+            if upload is None or not upload.filename:
+                raise PdfError("PDF 파일을 골라 주세요.")
+            data = upload.read(MAX_PDF_BYTES + 1)     # kept in memory only
+            if len(data) > MAX_PDF_BYTES:
+                return input_page(form, 413, error=TOO_LARGE)
+            text, pages = extract_pdf_text(data)
+        except PdfError as e:
+            return input_page(form, 400, error=str(e))
+        form["text"] = text
+        return input_page(form, 200, notice=f"{pages}쪽에서 {len(text)}자를 읽었습니다. "
+                                            "확인하고 고친 뒤 '주제 뽑기'를 누르세요.")
+
+    @app.errorhandler(413)
+    def too_large(e):
+        # the request was over MAX_CONTENT_LENGTH, so its form cannot be read
+        return input_page({}, 413, error=TOO_LARGE)
 
     @app.post("/scope")
     def scope():

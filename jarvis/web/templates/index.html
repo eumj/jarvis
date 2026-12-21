@@ -2,13 +2,23 @@
 {% block title %}범위 입력{% endblock %}
 {% block content %}
 <h1>공부 범위 입력</h1>
-<p class="sub">시험 범위나 과제 안내문을 붙여넣으면 에이전트가 주제를 뽑고, 확인을 거쳐 마감일까지 일정을 짭니다.</p>
+<p class="sub">시험 범위나 과제 안내문을 붙여넣거나 PDF에서 가져오면 에이전트가 주제를 뽑고, 확인을 거쳐 마감일까지 일정을 짭니다.</p>
 
 {% if error %}<div class="msg error">{{ error }}</div>{% endif %}
+{% if notice %}<div class="msg ok">{{ notice }}</div>{% endif %}
 {% if has_draft %}<div class="msg ok">확인하지 않은 주제 목록이 있습니다. <a href="{{ url_for('topics') }}">주제 확인으로 이동</a></div>{% endif %}
 {% if has_plan %}<p class="muted">진행 중인 일정이 있습니다. 새로 입력해 확정하면 기존 일정은 그대로 두고 새 일정이 추가되며, 기존 일정이 쓰고 남은 권장 시간에 먼저 배치됩니다(모자라면 권장 시간을 넘겨 고르게 배치). <a href="{{ url_for('plan') }}">현재 일정 보기</a></p>{% endif %}
 
 <form class="card" method="post" action="{{ url_for('scope') }}">
+  <label for="pdf">PDF에서 가져오기 (선택, 10MB·100쪽 이하, 스캔한 PDF는 안 됨)</label>
+  <div class="row">
+    <div>
+      <input id="pdf" type="file" name="pdf" accept=".pdf,application/pdf">
+    </div>
+    <div>
+      <button type="submit" class="ghost" formaction="{{ url_for('scope_pdf') }}" formenctype="multipart/form-data" formmethod="post">PDF에서 글자 가져오기</button>
+    </div>
+  </div>
   <label for="text">범위 문서</label>
   <textarea id="text" name="text" placeholder="예) 1장에서는 파이썬 변수와 자료형을 다룬다.">{{ form.get('text', '') }}</textarea>
   <div class="row">
