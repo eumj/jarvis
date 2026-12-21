@@ -11,7 +11,10 @@ Contracts used by these tests (PLAN.md section 6):
   the review slot gets what is left on deadline-1; used=None is the old behaviour.
 - agent.observe(...)["plans"]: one summary per plan; old keys cover all plans.
 - An action may never move a task to or past its own plan's deadline; the daily
-  limit is checked over the open tasks of every plan. Broken results are rolled back.
+  load is counted over the open tasks of every plan. Broken results are rolled back.
+- H2/H3/H6 (12/21): daily_hours is a recommendation. Schedules and actions may go
+  over it (24h a day is the hard limit), and the review slot gets at least
+  min(1, daily_hours). The tests below that changed for this say so.
 - state.study["daily_hours"] is the shared daily budget; the other study keys
   point at the most recently made plan.
 No network: every LLM is a fake.
@@ -158,10 +161,11 @@ def rewards(s):
             copy.deepcopy(s.inventory), dict(s.equipped))
 
 
-def assert_all_plans_ok(s):
+def assert_all_plans_ok(s, limit=None):
     """REQUIREMENTS 7-9 per plan (M6): open tasks before the plan's own deadline,
-    a review task before it, and per-day open hours over all plans within daily."""
-    daily = float(s.study["daily_hours"])
+    a review task before it, and per-day open hours over all plans within daily
+    (or within `limit` when an action went over the recommendation, H6)."""
+    daily = float(s.study["daily_hours"]) if limit is None else limit
     for p in s.plans:
         deadline = date.fromisoformat(p["deadline"])
         mine = [t for t in s.tasks if t.goal_id == p["goal_id"]]
@@ -339,17 +343,20 @@ def test_review_slot_gets_what_is_left_on_the_day_before_the_deadline():
     assert review[0].hours == pytest.approx(2.0)
 
 
-def test_no_room_on_the_review_day_is_infeasible():
-    with pytest.raises(Infeasible):
-        build_schedule(TOPICS, B_TODAY, B_DEADLINE_DATE, 3, used={d(6): 3.0})
+def test_no_room_on_the_review_day_gets_a_one_hour_review():
+    # H3 (12/21): no longer Infeasible; the review slot gets min(1, daily) = 1h
+    slots = build_schedule(TOPICS, B_TODAY, B_DEADLINE_DATE, 3, used={d(6): 3.0})
+    review = [sl for sl in slots if sl.kind == "review"]
+    assert [(sl.day, sl.hours) for sl in review] == [(d(6), pytest.approx(1.0))]
 
 
 def test_not_enough_leftover_hours_is_infeasible_with_the_shortfall():
-    # deadline 12/5: study days 12/1-12/3, left 0 + 1 + 2 = 3h, topics need 4h
+    # H2 (12/21): only 24h a day is a hard limit. deadline 12/3: one study day (12/1)
+    # with 22h used leaves 2h under the cap, topics need 4h
     topics = [Topic("가 주제", 2, 1, "가"), Topic("나 주제", 2, 1, "나")]
     with pytest.raises(Infeasible) as e:
-        build_schedule(topics, B_TODAY, d(5), 2, used={d(1): 2.0, d(2): 1.0})
-    assert e.value.shortfall == pytest.approx(1.0)
+        build_schedule(topics, B_TODAY, d(3), 2, used={d(1): 22.0})
+    assert e.value.shortfall == pytest.approx(2.0)
 
 
 def test_exactly_enough_leftover_hours_fits():
@@ -417,12 +424,15 @@ def test_carry_over_moves_within_own_plan_and_counts_all_plans_per_day():
     assert_all_plans_ok(s)
 
 
-def test_carry_over_past_own_plan_deadline_is_rolled_back():
+def test_carry_over_with_no_room_goes_over_but_not_past_own_plan_deadline():
+    # H6 (12/21): with no room before A's deadline the task goes over the
+    # recommendation (12/5-12/7 all hold 3h -> lowest height 5 on 12/5) instead of
+    # being rolled back; B's free days after A's deadline are still never used.
     s, _, _, ids = carry_no_room_state()
-    before = snapshot(s)
     changes = agent.apply_action(s, agent.Action("carry_over", [ids["A 함수"]], "밀림"), TODAY)
-    assert changes == []
-    assert snapshot(s) == before
+    assert changes and changes[0]["id"] == ids["A 함수"]
+    assert task(s, ids["A 함수"]).due == "2026-12-05"
+    assert_all_plans_ok(s, limit=5)
 
 
 def test_split_stays_before_own_plan_deadline():
@@ -436,12 +446,17 @@ def test_split_stays_before_own_plan_deadline():
     assert_all_plans_ok(s)
 
 
-def test_split_past_own_plan_deadline_is_rolled_back():
-    s, _, _, ids = split_no_room_state()
-    before = snapshot(s)
+def test_split_with_no_room_goes_over_but_not_past_own_plan_deadline():
+    # H6 (12/21): 12/5 2h, 12/6 2h, 12/7 3h; pieces of at most 1.5h first fit at
+    # height 3.5 (12/5 1.5h + 12/6 1.5h), all before A's review day.
+    s, ga, _, ids = split_no_room_state()
     changes = agent.apply_action(s, agent.Action("split", [ids["A 함수"]], "길다"), TODAY)
-    assert changes == []
-    assert snapshot(s) == before
+    assert len(changes) >= 2
+    pieces = [t for t in s.tasks if t.title.startswith("A 함수")]
+    assert sum(t.hours for t in pieces) == pytest.approx(3)
+    assert all(t.goal_id == ga for t in pieces)
+    assert all(TODAY <= date.fromisoformat(t.due) <= d(7) for t in pieces)
+    assert_all_plans_ok(s, limit=3.5)
 
 
 def test_add_review_goes_before_own_plan_review_day():
@@ -456,12 +471,16 @@ def test_add_review_goes_before_own_plan_review_day():
     assert_all_plans_ok(s)
 
 
-def test_add_review_past_own_plan_deadline_is_rolled_back():
-    s, _, _, ids = review_no_room_state()
-    before = snapshot(s)
+def test_add_review_with_no_room_goes_over_but_not_past_own_plan_review_day():
+    # H6 (12/21): 12/5-12/7 all hold 3h; the 1h review goes over to height 4 on
+    # 12/5 instead of being rolled back, never onto A's review day or later.
+    s, ga, _, ids = review_no_room_state()
     changes = agent.apply_action(s, agent.Action("add_review", [ids["A 극한"]], "약함"), TODAY)
-    assert changes == []
-    assert snapshot(s) == before
+    assert len(changes) == 1 and changes[0]["before"] is None
+    new = task(s, changes[0]["id"])
+    assert (new.title, new.goal_id) == ("보충 복습: A 극한", ga)
+    assert (new.due, new.hours) == ("2026-12-05", pytest.approx(1.0))
+    assert_all_plans_ok(s, limit=4)
 
 
 def test_reprioritize_across_plans_past_a_deadline_is_rolled_back():
@@ -487,19 +506,23 @@ def test_prompt_shows_every_plan_and_its_tasks():
         assert text in p, text
 
 
+# The last value is the highest allowed day total after the run: the shared
+# recommendation (DAILY) when the action fits, or the lowest height the action
+# needs when it has to go over it (H6, 12/21: the no_room cases are no longer
+# rolled back).
 RUNS = [
-    (carry_fits_state, "carry_over", "A 함수", "carry_over"),
-    (carry_no_room_state, "carry_over", "A 함수", "no_action"),
-    (split_fits_state, "split", "A 함수", "split"),
-    (split_no_room_state, "split", "A 함수", "no_action"),
-    (review_fits_state, "add_review", "A 극한", "add_review"),
-    (review_no_room_state, "add_review", "A 극한", "no_action"),
+    (carry_fits_state, "carry_over", "A 함수", "carry_over", DAILY),
+    (carry_no_room_state, "carry_over", "A 함수", "carry_over", 5),
+    (split_fits_state, "split", "A 함수", "split", DAILY),
+    (split_no_room_state, "split", "A 함수", "split", 3.5),
+    (review_fits_state, "add_review", "A 극한", "add_review", DAILY),
+    (review_no_room_state, "add_review", "A 극한", "add_review", 4),
 ]
 
 
-@pytest.mark.parametrize("make, kind, target, recorded", RUNS,
-                         ids=[f"{m.__name__}-{k}" for m, k, _, _ in RUNS])
-def test_run_agent_keeps_every_plan_valid(make, kind, target, recorded):
+@pytest.mark.parametrize("make, kind, target, recorded, limit", RUNS,
+                         ids=[f"{m.__name__}-{k}" for m, k, _, _, _ in RUNS])
+def test_run_agent_keeps_every_plan_valid(make, kind, target, recorded, limit):
     s, _, _, ids = make()
     before = snapshot(s)
     xp_points = rewards(s)
@@ -514,7 +537,7 @@ def test_run_agent_keeps_every_plan_valid(make, kind, target, recorded):
         assert dec["changes"] == []
     else:
         assert dec["changes"]
-    assert_all_plans_ok(s)
+    assert_all_plans_ok(s, limit=limit)
     assert rewards(s) == xp_points
 
 

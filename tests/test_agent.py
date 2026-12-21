@@ -71,12 +71,14 @@ def base_state():
 
 
 def full_state():
-    """Deadline 12/8, 2h a day, every study day already full; B (id 1) overdue."""
+    """Deadline 12/8, 2h a day, every study day already full up to the 24h hard
+    limit (H6, 12/21: going over the 2h recommendation alone is allowed now);
+    B (id 1) overdue."""
     s = models.State()
     s.study = {"deadline": "2026-12-08", "daily_hours": 2}
     _task(s, "B 조건문", date(2026, 12, 4), 2)
-    _task(s, "C 반복문", date(2026, 12, 5), 2)
-    _task(s, "D 함수", date(2026, 12, 6), 2)
+    _task(s, "C 반복문", date(2026, 12, 5), 23)
+    _task(s, "D 함수", date(2026, 12, 6), 23)
     _task(s, "전체 복습", date(2026, 12, 7), 2, kind="review")
     return s
 

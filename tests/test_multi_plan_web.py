@@ -4,9 +4,10 @@ Routes and rules (PLAN.md section 6):
 - POST /topics/confirm adds a plan: plans(state) moves into state.plans and the new
   plan is appended; study gets the new deadline, goal_id, source and daily_hours.
 - New topics only go into the hours the open tasks (due >= today) leave free.
-  Not enough hours -> 400 with the shortfall, state file unchanged.
-- A different daily_hours is accepted unless some day's open tasks already exceed
-  it -> 400 naming that date, state file unchanged.
+  H2 (12/21): daily_hours is a recommendation; a schedule may go over it, and only
+  more than 24h a day -> 400 with the shortfall, state file unchanged.
+- H4 (12/21): a different daily_hours is accepted even if some day's open tasks
+  already exceed it. H3: a full review day still gets a 1h review.
 - POST /plans/<goal_id>/end removes that plan's open tasks and its entry, then
   redirects to /plan. Unknown plan -> Korean error, not 500.
 - GET /plan shows every plan (title, deadline, end form) and a plan label per task;
@@ -221,16 +222,18 @@ def test_second_plan_fits_into_leftover_hours(tmp_path):
 
 
 def test_second_plan_that_does_not_fit_is_400_with_shortfall(tmp_path):
+    # H2 (12/21): only 24h a day is a hard limit, so the topics are 30h + 20h here
     c, _, g1 = one_plan(tmp_path)
     s = state(tmp_path)
     used = open_per_day(s, since=TODAY)
     # deadline 12/4: study days 12/1-12/2, review 12/3
-    left = sum(max(0.0, 3 - used.get(d, 0.0)) for d in ("2026-12-01", "2026-12-02"))
-    shortfall = PLAN2_HOURS - left
+    left = sum(max(0.0, 24 - used.get(d, 0.0)) for d in ("2026-12-01", "2026-12-02"))
+    shortfall = 50 - left
     assert shortfall > 0
     before = raw_state(tmp_path)
 
-    r = add_plan(c, {**SCOPE2, "deadline": "2026-12-04"}, CONFIRM2)
+    r = add_plan(c, {**SCOPE2, "deadline": "2026-12-04"},
+                 {**CONFIRM2, "hours_0": "30", "hours_1": "20"})
 
     assert r.status_code == 400
     body = text(r)
@@ -239,16 +242,20 @@ def test_second_plan_that_does_not_fit_is_400_with_shortfall(tmp_path):
     assert raw_state(tmp_path) == before
 
 
-def test_second_plan_with_no_room_on_its_review_day_is_400(tmp_path):
-    # deadline 12/6 -> review day 12/5, which plan 1's 3h review already fills
+def test_second_plan_with_no_room_on_its_review_day_gets_a_one_hour_review(tmp_path):
+    # deadline 12/6 -> review day 12/5, which plan 1's 3h review already fills.
+    # H3 (12/21): no longer a 400; the new plan's review gets min(1, daily) = 1h.
     c, _, _ = one_plan(tmp_path)
     assert open_per_day(state(tmp_path))["2026-12-05"] == 3
-    before = raw_state(tmp_path)
 
     r = add_plan(c, {**SCOPE2, "deadline": "2026-12-06"}, CONFIRM2)
 
-    assert r.status_code == 400
-    assert raw_state(tmp_path) == before
+    assert r.status_code == 200
+    s = state(tmp_path)
+    g2 = s.study["goal_id"]
+    review = [t for t in s.tasks if t.goal_id == g2 and t.kind == "review"]
+    assert [(t.due, t.hours) for t in review] == [("2026-12-05", pytest.approx(1.0))]
+    assert open_per_day(s)["2026-12-05"] == pytest.approx(4)
 
 
 # --- M4: changing the shared daily hours ----------------------------------------
@@ -262,19 +269,22 @@ def test_new_daily_hours_replace_the_shared_value(tmp_path):
     assert len(models.plans(s)) == 2
 
 
-def test_lower_daily_hours_than_existing_open_tasks_is_400_with_the_date(tmp_path):
+def test_lower_daily_hours_than_existing_open_tasks_is_accepted(tmp_path):
+    # H4 (12/21): no longer a 400; the days already over the new value stay as
+    # they are and are shown as over days.
     c, _, g1 = one_plan(tmp_path)
     s = state(tmp_path)
     too_full = sorted(d for d, h in open_per_day(s, since=TODAY).items() if h > 2)
     assert too_full                         # 12/1 (3h) and the review day 12/5 (3h)
-    before = raw_state(tmp_path)
+    plan1 = [asdict(t) for t in s.tasks if t.goal_id == g1]
 
     r = add_plan(c, {**SCOPE2, "daily_hours": "2"}, CONFIRM2)
 
-    assert r.status_code == 400
-    body = text(r)
-    assert any(m in body for d in too_full for m in date_marks(d)), too_full
-    assert raw_state(tmp_path) == before
+    assert r.status_code == 200
+    s = state(tmp_path)
+    assert float(s.study["daily_hours"]) == 2
+    assert [asdict(t) for t in s.tasks if t.goal_id == g1] == plan1
+    assert len(models.plans(s)) == 2
 
 
 def test_lower_daily_hours_is_fine_once_those_tasks_are_done(tmp_path):

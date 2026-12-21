@@ -196,9 +196,12 @@ def test_unresolved_needs_check_topic_blocks_the_schedule(tmp_path):
 
 def test_infeasible_plan_shows_shortfall_and_saves_nothing(tmp_path):
     c = make_client(tmp_path)
-    form = {**SCOPE_FORM, "deadline": "2026-12-04", "daily_hours": "1"}  # 2h for 5h of topics
+    # H2 (12/21): the daily hours are a recommendation; only 24h a day is a hard
+    # limit, so 2 study days hold at most 48h and 60h of topics do not fit.
+    form = {**SCOPE_FORM, "deadline": "2026-12-04", "daily_hours": "1"}
     c.post("/scope", data=form, follow_redirects=True)
-    r = c.post("/topics/confirm", data=CONFIRM_FORM, follow_redirects=True)
+    r = c.post("/topics/confirm", data={**CONFIRM_FORM, "hours_0": "30", "hours_2": "30"},
+               follow_redirects=True)
     assert r.status_code < 500
     assert "부족" in text(r)
     assert state(tmp_path).tasks == []

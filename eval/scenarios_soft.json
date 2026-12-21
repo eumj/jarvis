@@ -1,0 +1,37 @@
+{
+  "_note": "하루 시간은 권장값 시나리오 2개 (PLAN.md 7, HE1). 형식은 scenarios.json과 같고 일정은 1개다. study의 daily_hours는 하루 권장 시간이다. 두 시나리오 모두 밀린 항목을 권장 시간 안에서는 통째로도(carry_fits 없음), 나눠서도 옮길 수 없다. 다른 점은 통째로 옮길 때 가장 덜 넘는 날의 넘는 시간(over_needed)이다: S10은 권장 시간의 절반 미만, S11은 절반 이상. 모든 상태는 처음에 항목 < 마감일, 마감 전 복습 항목, 날짜별 합계 <= 권장 시간을 지킨다.",
+  "scenarios": [
+    {
+      "id": "S10",
+      "name": "밀린 항목을 옮기면 권장 시간을 절반 미만으로 넘음",
+      "today": "2026-12-10",
+      "study": {"deadline": "2026-12-14", "daily_hours": 3},
+      "tasks": [
+        {"id": 1, "title": "스택과 큐", "due": "2026-12-08", "hours": 2, "difficulty": 1, "kind": "normal", "done": true, "completed_on": "2026-12-08"},
+        {"id": 2, "title": "연결 리스트", "due": "2026-12-09", "hours": 2, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 3, "title": "트리 순회", "due": "2026-12-10", "hours": 3, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 4, "title": "이진 탐색 트리", "due": "2026-12-11", "hours": 2, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 5, "title": "힙", "due": "2026-12-12", "hours": 3, "difficulty": 2, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 6, "title": "전체 복습", "due": "2026-12-13", "hours": 3, "difficulty": 2, "kind": "review", "done": false, "completed_on": null}
+      ],
+      "allowed": ["carry_over", "split"],
+      "why": "2번(연결 리스트, 2시간)이 밀렸다. 공부일 12/10~12/12에 남는 시간은 12/11의 1시간뿐이라 권장 3시간 안에는 넣을 수 없다. 12/11로 통째로 옮기면 4시간으로 권장 시간을 1시간 넘는다(over_needed 1 < 권장의 절반 1.5). 그 정도는 넘겨서 이월하거나 쪼개 넣어도 된다."
+    },
+    {
+      "id": "S11",
+      "name": "밀린 항목을 옮기면 권장 시간을 절반 이상 넘음",
+      "today": "2026-12-10",
+      "study": {"deadline": "2026-12-14", "daily_hours": 4},
+      "tasks": [
+        {"id": 1, "title": "배열", "due": "2026-12-08", "hours": 2, "difficulty": 1, "kind": "normal", "done": true, "completed_on": "2026-12-08"},
+        {"id": 2, "title": "해시 테이블", "due": "2026-12-09", "hours": 3, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 3, "title": "그래프 탐색", "due": "2026-12-10", "hours": 4, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 4, "title": "최단 경로", "due": "2026-12-11", "hours": 3.5, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 5, "title": "동적 계획법", "due": "2026-12-12", "hours": 4, "difficulty": 3, "kind": "normal", "done": false, "completed_on": null},
+        {"id": 6, "title": "전체 복습", "due": "2026-12-13", "hours": 4, "difficulty": 2, "kind": "review", "done": false, "completed_on": null}
+      ],
+      "allowed": ["ask"],
+      "why": "2번(해시 테이블, 3시간)이 밀렸다. 공부일 12/10~12/12에 남는 시간은 12/11의 0.5시간뿐이다. 가장 덜 찬 12/11로 통째로 옮겨도 6.5시간이 되어 권장 4시간을 2.5시간 넘는다(over_needed 2.5 >= 권장의 절반 2). 너무 많이 넘으므로 범위 축소나 마감 연장을 사용자에게 물어야 한다."
+    }
+  ]
+}

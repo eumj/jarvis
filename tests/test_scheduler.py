@@ -148,9 +148,10 @@ def test_dates_in_llm_reply_do_not_change_the_schedule():
 # --- Infeasible (req 12) ---
 
 def test_not_enough_time_raises_infeasible_with_shortfall():
-    deadline = date(2026, 12, 4)       # study 12/1-12/2 = 4h, review 12/3
+    # H2 (12/21): daily hours are a recommendation; only 24h a day is a hard limit.
+    deadline = date(2026, 12, 4)       # study 12/1-12/2 = 48h at the 24h cap, review 12/3
     with pytest.raises(scheduler.Infeasible) as exc:
-        scheduler.build_schedule([topic("가", 3), topic("나", 3)], TODAY, deadline, 2)
+        scheduler.build_schedule([topic("가", 25), topic("나", 25)], TODAY, deadline, 2)
     assert isinstance(exc.value, Exception)
     assert exc.value.shortfall == pytest.approx(2)
 
@@ -177,13 +178,14 @@ REVIEW_DAY = DEADLINE - timedelta(days=1)
     [(DEADLINE, 1, "study", 0), (REVIEW_DAY, 1, "review", None)],
     # study slot after the deadline
     [(DEADLINE + timedelta(days=2), 1, "study", 0), (REVIEW_DAY, 1, "review", None)],
-    # two slots on one day add up to more than the daily hours
-    [(TODAY, 1.5, "study", 0), (TODAY, 1, "study", 1), (REVIEW_DAY, 1, "review", None)],
+    # two slots on one day add up to more than 24 hours (H2: the daily hours are
+    # only a recommendation, 24h is the hard limit)
+    [(TODAY, 20, "study", 0), (TODAY, 4.5, "study", 1), (REVIEW_DAY, 1, "review", None)],
     # no review day
     [(TODAY, 1, "study", 0), (TODAY + timedelta(days=1), 1, "study", 1)],
     # review only on the deadline, not before it
     [(TODAY, 1, "study", 0), (DEADLINE, 1, "review", None)],
-], ids=["on-deadline", "after-deadline", "over-daily", "no-review", "review-on-deadline"])
+], ids=["on-deadline", "after-deadline", "over-24h", "no-review", "review-on-deadline"])
 def test_check_schedule_reports_violations(specs):
     slots = [slot(day, hours, kind, i) for day, hours, kind, i in specs]
     problems = scheduler.check_schedule(slots, DEADLINE, 2)

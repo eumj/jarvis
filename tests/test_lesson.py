@@ -462,13 +462,15 @@ def roomy_state(*hours_list):
 
 
 def no_room_state():
-    """Deadline 12/8, 2h a day, today 12/5. Study days 12/5-12/6 are full.
-    The review day 12/7 has 1h free, but add_review may not use it."""
+    """Deadline 12/8, 2h a day, today 12/5. Study days 12/5-12/6 are full up to the
+    24h hard limit (H6, 12/21: going over the 2h recommendation alone is allowed now).
+    The review day 12/7 has room, but add_review may not use it."""
     s = models.State()
     g = models.add_goal(s, "범위")
     s.study = {"deadline": "2026-12-08", "daily_hours": 2, "goal_id": g.id}
     x = _task(s, "X 재귀", date(2026, 12, 5), 2, score=0.3)
-    _task(s, "Y 정렬", date(2026, 12, 6), 2)
+    _task(s, "W 실습", date(2026, 12, 5), 22)
+    _task(s, "Y 정렬", date(2026, 12, 6), 24)
     _task(s, "전체 복습", date(2026, 12, 7), 1, kind="review")
     return s, x.id
 
