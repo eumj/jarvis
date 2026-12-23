@@ -354,12 +354,14 @@ def check_schedule(slots, deadline, daily_hours) -> list[str]   # 하루 합계�
 | P5 | 10MB를 넘는 업로드는 413 대신 입력 화면에 한글 이유("10MB 이하")를 보여 준다(상태 코드 413 유지, 서버 오류 아님) | 테스트 |
 | P6 | 채워진 글자로 "주제 뽑기"를 누르면 지금과 같은 흐름이다(가짜 LLM으로 `/scope` → `/topics` 302) | 테스트 |
 | P7 | 기존 테스트는 수정 없이 통과. 한글 PDF(실제 수업 자료) 한 개로 브라우저에서 P1→P2→주제 뽑기까지 확인 | 테스트 + 브라우저 |
+| P8 | (12/23 추가, 브라우저 확인에서 발견) 근거 문장 검사는 공백·줄바꿈을 **모두 빼고** 비교한다: `re.sub(r"\s+", "", evidence)`가 `re.sub(r"\s+", "", 문서)`에 들어 있으면 남긴다. PDF에서 단어 중간에 줄이 바뀐 문장(`실제 프\n로젝트`)도 LLM이 붙여 쓴 근거(`실제 프로젝트`)와 맞는다. 글자가 하나라도 다르면 지금처럼 버린다. 저장되는 `evidence`는 LLM이 쓴 그대로 | 테스트 + 실제 PDF |
 
 ### 바꿀 파일
 | 파일 | 내용 |
 |---|---|
 | `jarvis/pdf_text.py` (새 파일) | `extract_pdf_text`, `PdfError`, 상수 |
 | `jarvis/web/app.py` | `POST /scope/pdf`, `MAX_CONTENT_LENGTH`, 413 처리 |
+| `jarvis/scope.py` | P8: 근거 문장 비교에서 공백을 모두 뺀다 |
 | `jarvis/web/templates/index.html` | 파일 칸과 버튼, 안내 문구 ("붙여넣거나 PDF에서 가져오기") |
 | `requirements.txt` | `pypdf` |
 | 테스트 | 별도 세션: 새 `tests/test_pdf_text.py`, `tests/test_pdf_web.py`. 테스트용 PDF는 테스트 안에서 만든다(pypdf `PdfWriter`의 빈 쪽·암호, 또는 직접 쓴 작은 PDF 바이트). 큰 파일이나 저작권 있는 PDF는 커밋하지 않는다 |
