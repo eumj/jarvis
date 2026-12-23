@@ -41,8 +41,10 @@ class Topic:
 
 
 def _squash(s: str) -> str:
-    """Collapse whitespace so line breaks and double spaces do not matter."""
-    return re.sub(r"\s+", " ", s).strip()
+    """Remove all whitespace so line breaks, double spaces and words split across
+    lines (common in PDF text, e.g. "프\\n로젝트") do not matter (P8). Every other
+    character must still match exactly."""
+    return re.sub(r"\s+", "", s)
 
 
 def _load_array(raw: str) -> list:
